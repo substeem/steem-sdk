@@ -1,6 +1,5 @@
 import { AppliedOperation, Block, AnyOperation } from '../types.js'
 import { callRPC, callRPCBatch } from './call.js'
-import { sleep } from './sleep.js'
 
 /** Blocks fetched per request while catching up */
 const BATCH_SIZE = 20
@@ -14,6 +13,14 @@ export interface StreamOptions {
   to?: number
   /** Optional custom node URLs for RPC requests during streaming */
   nodes?: string[]
+  /** AbortSignal for graceful cancellation/shutdown */
+  signal?: AbortSignal
+  /** Checkpoint callback invoked after each block number is processed */
+  onBlockProcessed?: (blockNum: number) => void | Promise<void>
+  /** Initial retry backoff interval in milliseconds on network errors (default: 1000) */
+  retryInterval?: number
+  /** Maximum retry backoff interval in milliseconds on network errors (default: 15000) */
+  maxRetryInterval?: number
 }
 
 export interface StreamOperationsOptions extends StreamOptions {
@@ -23,65 +30,124 @@ export interface StreamOperationsOptions extends StreamOptions {
   filter?: string | string[]
 }
 
+const abortableSleep = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    let timer: any
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 /**
  * Yields `[blockNum, data]` for each irreversible block in order, with no gaps or duplicates.
  * `fetchBatch` returns null for blocks the node does not have yet; those are fetched again.
  */
 async function* followChain<T>(
-  { from, to = Infinity, nodes }: StreamOptions,
+  options: StreamOptions,
   fetchBatch: (nums: number[]) => Promise<(T | null)[]>
 ): AsyncGenerator<[number, T]> {
-  let lib = (
-    await callRPC<{ last_irreversible_block_num: number }>(
-      'condenser_api.get_dynamic_global_properties',
-      [],
-      undefined,
-      undefined,
-      nodes
-    )
-  ).last_irreversible_block_num
-  let next = from ?? lib
-  if (!Number.isInteger(next) || next < 1) {
-    throw new Error('from must be a block number >= 1')
+  const {
+    from,
+    to = Infinity,
+    nodes,
+    signal,
+    onBlockProcessed,
+    retryInterval = 1000,
+    maxRetryInterval = 15000
+  } = options
+
+  const getBackoff = (attempt: number) => {
+    const exp = Math.min(maxRetryInterval, retryInterval * Math.pow(1.5, attempt))
+    const jitter = Math.random() * (retryInterval * 0.4)
+    return Math.floor(exp + jitter)
   }
-  let retryCount = 0
-  let lastRetriedBlock = -1
-  while (next <= to) {
-    if (next > lib) {
-      await sleep(POLL_INTERVAL)
-      lib = (
-        await callRPC<{ last_irreversible_block_num: number }>(
+
+  let errorAttempts = 0
+  const fetchLib = async (): Promise<number> => {
+    while (!signal?.aborted) {
+      try {
+        const res = await callRPC<{ last_irreversible_block_num: number }>(
           'condenser_api.get_dynamic_global_properties',
           [],
           undefined,
           undefined,
           nodes
         )
-      ).last_irreversible_block_num
+        errorAttempts = 0
+        return res.last_irreversible_block_num
+      } catch (err) {
+        errorAttempts++
+        const waitMs = getBackoff(errorAttempts)
+        await abortableSleep(waitMs, signal)
+      }
+    }
+    return 0
+  }
+
+  let lib = await fetchLib()
+  if (signal?.aborted) return
+
+  let next = from ?? lib
+  if (!Number.isInteger(next) || next < 1) {
+    throw new Error('from must be a block number >= 1')
+  }
+  let retryCount = 0
+  let lastRetriedBlock = -1
+
+  while (next <= to && !signal?.aborted) {
+    if (next > lib) {
+      await abortableSleep(POLL_INTERVAL, signal)
+      if (signal?.aborted) return
+      lib = await fetchLib()
       continue
     }
+
     const count = Math.min(Math.min(lib, to) - next + 1, BATCH_SIZE)
-    const results = await fetchBatch(Array.from({ length: count }, (_, i) => next + i))
+    let results: (T | null)[]
+    try {
+      results = await fetchBatch(Array.from({ length: count }, (_, i) => next + i))
+      errorAttempts = 0
+    } catch {
+      errorAttempts++
+      await abortableSleep(getBackoff(errorAttempts), signal)
+      continue
+    }
+
     for (const result of results) {
+      if (signal?.aborted) return
       if (result === null || result === undefined) {
         if (lastRetriedBlock === next) {
           retryCount++
           if (retryCount > 10) {
             // After 10 consecutive retries on the same block, verify if block exists
-            const check = await callRPC<Block | null>(
-              'condenser_api.get_block',
-              [[next]],
-              undefined,
-              undefined,
-              nodes
-            )
-            if (!check) {
-              await sleep(POLL_INTERVAL)
-              break
-            } else {
-              // Block exists on chain; advance to avoid permanent stall
-              next++
-              retryCount = 0
+            try {
+              const check = await callRPC<Block | null>(
+                'condenser_api.get_block',
+                [[next]],
+                undefined,
+                undefined,
+                nodes
+              )
+              if (!check) {
+                await abortableSleep(POLL_INTERVAL, signal)
+                break
+              } else {
+                // Block exists on chain; advance to avoid permanent stall
+                const current = next++
+                retryCount = 0
+                if (onBlockProcessed) await onBlockProcessed(current)
+                break
+              }
+            } catch {
+              await abortableSleep(POLL_INTERVAL, signal)
               break
             }
           }
@@ -89,11 +155,16 @@ async function* followChain<T>(
           lastRetriedBlock = next
           retryCount = 1
         }
-        await sleep(POLL_INTERVAL)
+        await abortableSleep(POLL_INTERVAL, signal)
         break
       }
+
       retryCount = 0
-      yield [next++, result]
+      const currentBlock = next++
+      yield [currentBlock, result]
+      if (onBlockProcessed) {
+        await onBlockProcessed(currentBlock)
+      }
     }
   }
 }

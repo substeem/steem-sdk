@@ -98,7 +98,7 @@ export const cryptoJsEncrypt = (
  */
 let uniqueNonceEntropy: number | null = null
 
-const uniqueNonce = (): bigint => {
+export const uniqueNonce = (): bigint => {
   if (uniqueNonceEntropy === null) {
     const randomPrivateKey = secp256k1.utils.randomSecretKey()
     uniqueNonceEntropy = (((randomPrivateKey[0] << 8) | randomPrivateKey[1]) >>> 0) & 0xffff
@@ -107,6 +107,13 @@ const uniqueNonce = (): bigint => {
   const entropy = ++uniqueNonceEntropy & 0xffff
   long = (long << BigInt(16)) | BigInt(entropy)
   return long
+}
+
+export const aes = {
+  encrypt,
+  decrypt,
+  uniqueNonce,
+  cryptoJsEncrypt
 }
 
 // const toLongObj = (o) => (o ? (Long.isLong(o) ? o : Long.fromString(o)) : o)

@@ -7,6 +7,14 @@ import { cachedRPC } from './cachedRPC.js'
  * Results are JavaScript numbers: exact enough for display and estimates, not for consensus.
  */
 
+/**
+ * Parse blockchain ISO timestamp (e.g. "2026-11-19T06:55:00") into milliseconds UTC.
+ * Ensures timestamps without explicit timezone indicator 'Z' are parsed as UTC.
+ */
+export const chainTime = (time: string): number => {
+  return new Date(time.endsWith('Z') ? time : time + 'Z').getTime()
+}
+
 /** Asset as returned by condenser_api (`"1.000 STEEM"`) or by database_api (NAI object) */
 export type AssetInput = string | { amount: string; precision: number; nai: string }
 
@@ -171,7 +179,7 @@ const regenerate = (bar: ManabarInput, max: number, now: number): Manabar => {
 }
 
 /** Mana is counted in micro-VESTS */
-const maxVotingMana = (account: StakeAccount) => Math.round(effectiveVests(account) * 1e6)
+export const maxVotingMana = (account: StakeAccount) => Math.round(effectiveVests(account) * 1e6)
 
 /** Upvote mana ("voting power") of an account at `now` (ms) */
 export const getVotingMana = async (account: AccountInput, now = Date.now()): Promise<Manabar> => {
@@ -275,4 +283,24 @@ export const estimateAccountValue = async (account: string | WalletAccount): Pro
 export const formatReputation = (raw: number | string): number => {
   const rep = Number(raw)
   return Math.max(Math.log10(Math.abs(rep)) - 9, 0) * Math.sign(rep) * 9 + 25
+}
+
+export const chainMath = {
+  parseAsset,
+  steemToSbd,
+  sbdToSteem,
+  vestsToSP,
+  spToVests,
+  getEffectiveVests,
+  getVotingMana,
+  maxVotingMana,
+  getDownvoteMana,
+  getRCMana,
+  getVoteRShares,
+  rsharesToSBD,
+  getVoteValue,
+  getSpApr,
+  getSbdApr,
+  estimateAccountValue,
+  formatReputation
 }

@@ -94,13 +94,13 @@ export class PublicKey {
   }
 }
 
-const encodePublic = (key: Uint8Array, prefix: string): string => {
+export const encodePublic = (key: Uint8Array, prefix: string): string => {
   const checksum = ripemd160(key)
   return prefix + encodeBase58(new Uint8Array([...key, ...checksum.subarray(0, 4)]))
 }
 
 /** Decode bs58+ripemd160-checksum encoded public key with strict validation. */
-const decodePublic = (encodedKey: string) => {
+export const decodePublic = (encodedKey: string) => {
   if (typeof encodedKey !== 'string') {
     throw new Error('Public key must be a string')
   }

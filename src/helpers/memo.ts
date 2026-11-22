@@ -168,8 +168,12 @@ const encodeForAccount = async (
  * console.log(decrypted) // '#Hello World'
  * ```
  */
+export { encode, decode, encodeForAccount }
+
 export const Memo = {
   decode,
   encode,
   encodeForAccount
 }
+
+export const memo = Memo

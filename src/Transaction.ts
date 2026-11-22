@@ -1,19 +1,25 @@
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { PrivateKey } from './helpers/PrivateKey.js'
+import { PublicKey } from './helpers/PublicKey.js'
+import { Signature } from './helpers/Signature.js'
+import { isAuthoritySatisfied } from './helpers/authority.js'
+import { SteemValidationError } from './errors.js'
+import type { Client } from './Client.js'
 import {
   Operation,
   OperationName,
   OperationBody,
+  OperationPayloadMap,
   TransactionType,
   TransactionStatus,
-  BroadcastResult
+  BroadcastResult,
+  DigestData
 } from './types.js'
 import { ByteBuffer } from './helpers/ByteBuffer.js'
 import { Serializer } from './helpers/serializer.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { config } from './config.js'
 import { callRPC, RPCError } from './helpers/call.js'
-import { DigestData } from './types.js'
 import { cachedRPC } from './helpers/cachedRPC.js'
 
 /**
@@ -153,20 +159,27 @@ export class Transaction {
 
   /**
    * Adds an operation to the transaction. If no transaction exists, creates one first.
+   * Supports both (name, body) and direct operation tuple [name, body].
    * @template O Operation name type for type safety
-   * @param operationName The name/type of the operation to add (e.g., 'transfer', 'vote', 'comment')
+   * @param operationName The name/type of the operation or operation tuple
    * @param operationBody The operation data/body for the specified operation type
    * @returns Promise that resolves when the operation is added
    * @throws Error if transaction creation fails or global properties cannot be retrieved
    */
   async addOperation<O extends OperationName>(
     operationName: O,
-    operationBody: OperationBody<O>
-  ): Promise<void> {
+    operationBody: OperationPayloadMap[O]
+  ): Promise<void>
+  async addOperation(operation: Operation): Promise<void>
+  async addOperation(operationOrName: OperationName | Operation, maybeBody?: any): Promise<void> {
     if (!this.transaction) {
       await this.createTransaction(this.expiration)
     }
-    this.transaction!.operations.push([operationName, operationBody] as Operation)
+    if (Array.isArray(operationOrName)) {
+      this.transaction!.operations.push(operationOrName)
+    } else {
+      this.transaction!.operations.push([operationOrName, maybeBody] as Operation)
+    }
   }
 
   /**
@@ -274,12 +287,13 @@ export class Transaction {
   }
 
   /**
-   * Returns the transaction digest containing the transaction ID and hash.
-   * The digest can be used to verify signatures and for transaction identification.
+   * Returns the transaction digest containing the transaction ID and sha256 signing hash.
+   * The digest is used to generate/verify signatures and for transaction identification.
+   * @param chainId Optional chain ID override (defaults to instance chainId or config.chain_id)
    * @returns DigestData containing transaction ID and hash
    * @throws Error if no transaction exists
    */
-  digest(): DigestData {
+  digest(chainId?: string): DigestData {
     if (!this.transaction) {
       throw new Error('First create a transaction by .create(operations) or .addOperation()')
     }
@@ -293,30 +307,163 @@ export class Transaction {
     buffer.flip()
     const transactionData = new Uint8Array(buffer.toBuffer())
     const txId = bytesToHex(sha256(transactionData)).slice(0, 40)
-    const chainId = this.chainId ?? config.chain_id
-    const digest = sha256(new Uint8Array([...hexToBytes(chainId), ...transactionData]))
+    const effectiveChainId = chainId ?? this.chainId ?? config.chain_id
+    const digest = sha256(new Uint8Array([...hexToBytes(effectiveChainId), ...transactionData]))
     return { digest, txId }
   }
 
   /**
-   * Adds a signature to an already created transaction. Useful when signing with external tools.
-   * Multiple signatures can be added one at a time for multi-signature transactions.
-   * @param signature The signature string in hex format (must be exactly 130 characters)
+   * Adds a signature to an already created transaction. Useful when signing with external tools or multisig.
+   * Accepts a 130-character hex string, 65-byte Uint8Array, or Signature instance.
+   * @param signature The signature in hex format, Uint8Array, or Signature instance
    * @returns The transaction with the added signature
-   * @throws Error if no transaction exists or signature format is invalid
+   * @throws SteemValidationError if signature format is invalid
    */
-  addSignature(signature: string): TransactionType {
+  addSignature(signature: string | Uint8Array | Signature): TransactionType {
     if (!this.transaction) {
       throw new Error('First create a transaction by .create(operations)')
     }
-    if (typeof signature !== 'string') {
-      throw new Error('Signature must be string')
+    let sigStr: string
+    if (signature instanceof Signature) {
+      sigStr = signature.customToString()
+    } else if (signature instanceof Uint8Array) {
+      if (signature.length !== 65) {
+        throw new SteemValidationError('Signature buffer must be exactly 65 bytes', {
+          field: 'signature',
+          value: signature
+        })
+      }
+      sigStr = bytesToHex(signature)
+    } else if (typeof signature === 'string') {
+      if (signature.length !== 130) {
+        throw new SteemValidationError('Signature hex string must be exactly 130 characters long', {
+          field: 'signature',
+          value: signature
+        })
+      }
+      sigStr = signature
+    } else {
+      throw new SteemValidationError(
+        'Signature must be a hex string, Uint8Array, or Signature instance',
+        {
+          field: 'signature',
+          value: signature
+        }
+      )
     }
-    if (signature.length !== 130) {
-      throw new Error('Signature must be 130 characters long')
-    }
-    this.transaction.signatures.push(signature)
+    this.transaction.signatures.push(sigStr)
     return this.transaction
+  }
+
+  /**
+   * Returns a clean, JSON-serializable representation of the transaction.
+   */
+  toJSON(): TransactionType {
+    if (!this.transaction) {
+      throw new Error('No transaction to serialize to JSON')
+    }
+    return JSON.parse(JSON.stringify(this.transaction))
+  }
+
+  /**
+   * Hydrates a Transaction instance from a JSON-serializable transaction object or JSON string.
+   * @param json TransactionType object or JSON string
+   * @param options Transaction options (chainId, nodes, timeout, retry)
+   */
+  static fromJSON(json: TransactionType | string, options?: TransactionOptions): Transaction {
+    const parsed: TransactionType = typeof json === 'string' ? JSON.parse(json) : json
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.operations)) {
+      throw new SteemValidationError('Invalid transaction JSON structure', {
+        field: 'json',
+        value: json
+      })
+    }
+    const tx = new Transaction({
+      ...options,
+      transaction: parsed
+    })
+    tx.txId = tx.digest(options?.chainId).txId
+    return tx
+  }
+
+  /**
+   * Recovers the list of PublicKeys that signed this transaction.
+   * @param chainId Optional chain ID override
+   */
+  getSigners(chainId?: string): PublicKey[] {
+    if (
+      !this.transaction ||
+      !this.transaction.signatures ||
+      this.transaction.signatures.length === 0
+    ) {
+      return []
+    }
+    const { digest } = this.digest(chainId)
+    const signers: PublicKey[] = []
+    for (const sigHex of this.transaction.signatures) {
+      try {
+        const sig = Signature.from(sigHex)
+        const pubKey = sig.getPublicKey(digest)
+        signers.push(pubKey)
+      } catch {
+        // Skip invalid signatures
+      }
+    }
+    return signers
+  }
+
+  /**
+   * Verifies whether this transaction has been signed by a given PublicKey or account authority.
+   * @param accountOrKey PublicKey instance, public key string, or Steem account username
+   * @param options Verification options (client, role, chainId)
+   */
+  async isSignedBy(
+    accountOrKey: string | PublicKey,
+    options?: {
+      client?: Client
+      role?: 'posting' | 'active' | 'owner'
+      chainId?: string
+    }
+  ): Promise<boolean> {
+    const signers = this.getSigners(options?.chainId)
+    if (signers.length === 0) return false
+
+    if (accountOrKey instanceof PublicKey) {
+      const targetHex = bytesToHex(accountOrKey.key)
+      return signers.some((s) => bytesToHex(s.key) === targetHex)
+    }
+
+    if (typeof accountOrKey === 'string') {
+      if (/^[A-Z]{3,}[0-9A-Za-z]{50}$/.test(accountOrKey)) {
+        try {
+          const targetKey = PublicKey.from(accountOrKey)
+          const targetHex = bytesToHex(targetKey.key)
+          return signers.some((s) => bytesToHex(s.key) === targetHex)
+        } catch {
+          // Continue as account username
+        }
+      }
+
+      const role = options?.role ?? 'posting'
+      let account: any
+      if (options?.client) {
+        const [acc] = await options.client.database.getAccounts([accountOrKey])
+        account = acc
+      } else {
+        const [acc] = await callRPC<any[]>(
+          'condenser_api.get_accounts',
+          [[accountOrKey]],
+          this.timeout,
+          this.retry,
+          this.nodes
+        )
+        account = acc
+      }
+      if (!account || !account[role]) return false
+      return isAuthoritySatisfied(account[role], signers)
+    }
+
+    return false
   }
 
   /** Get status of this transaction. */

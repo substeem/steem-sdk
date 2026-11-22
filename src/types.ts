@@ -389,56 +389,59 @@ export interface RemoveProposalOperation {
   extensions: []
 }
 
-// Operation Union Type
-export type Operation =
-  | ['vote', VoteOperation]
-  | ['comment', CommentOperation]
-  | ['transfer', TransferOperation]
-  | ['transfer_to_vesting', TransferToVestingOperation]
-  | ['withdraw_vesting', WithdrawVestingOperation]
-  | ['account_create', AccountCreateOperation]
-  | ['account_create_with_delegation', AccountCreateWithDelegationOperation]
-  | ['account_update', AccountUpdateOperation]
-  | ['account_update2', AccountUpdate2Operation]
-  | ['account_witness_vote', AccountWitnessVoteOperation]
-  | ['account_witness_proxy', AccountWitnessProxyOperation]
-  | ['convert', ConvertOperation]
-  | ['custom', CustomOperation]
-  | ['custom_json', CustomJsonOperation]
-  | ['claim_account', ClaimAccountOperation]
-  | ['create_claimed_account', CreateClaimedAccountOperation]
-  | ['claim_reward_balance', ClaimRewardBalanceOperation]
-  | ['delegate_vesting_shares', DelegateVestingSharesOperation]
-  | ['delete_comment', DeleteCommentOperation]
-  | ['comment_options', CommentOptionsOperation]
-  | ['set_withdraw_vesting_route', SetWithdrawVestingRouteOperation]
-  | ['witness_update', WitnessUpdateOperation]
-  | ['witness_set_properties', WitnessSetPropertiesOperation]
-  | ['decline_voting_rights', DeclineVotingRightsOperation]
-  | ['reset_account', ResetAccountOperation]
-  | ['set_reset_account', SetResetAccountOperation]
-  | ['transfer_to_savings', TransferToSavingsOperation]
-  | ['transfer_from_savings', TransferFromSavingsOperation]
-  | ['cancel_transfer_from_savings', CancelTransferFromSavingsOperation]
-  | ['limit_order_create', LimitOrderCreateOperation]
-  | ['limit_order_create2', LimitOrderCreate2Operation]
-  | ['limit_order_cancel', LimitOrderCancelOperation]
-  | ['feed_publish', FeedPublishOperation]
-  | ['escrow_transfer', EscrowTransferOperation]
-  | ['escrow_dispute', EscrowDisputeOperation]
-  | ['escrow_release', EscrowReleaseOperation]
-  | ['escrow_approve', EscrowApproveOperation]
-  | ['recover_account', RecoverAccountOperation]
-  | ['request_account_recovery', RequestAccountRecoveryOperation]
-  | ['change_recovery_account', ChangeRecoveryAccountOperation]
-  | ['create_proposal', CreateProposalOperation]
-  | ['update_proposal', UpdateProposalOperation]
-  | ['update_proposal_votes', UpdateProposalVotesOperation]
-  | ['remove_proposal', RemoveProposalOperation]
+export interface OperationPayloadMap {
+  vote: VoteOperation
+  comment: CommentOperation
+  transfer: TransferOperation
+  transfer_to_vesting: TransferToVestingOperation
+  withdraw_vesting: WithdrawVestingOperation
+  account_create: AccountCreateOperation
+  account_create_with_delegation: AccountCreateWithDelegationOperation
+  account_update: AccountUpdateOperation
+  account_update2: AccountUpdate2Operation
+  account_witness_vote: AccountWitnessVoteOperation
+  account_witness_proxy: AccountWitnessProxyOperation
+  convert: ConvertOperation
+  custom: CustomOperation
+  custom_json: CustomJsonOperation
+  claim_account: ClaimAccountOperation
+  create_claimed_account: CreateClaimedAccountOperation
+  claim_reward_balance: ClaimRewardBalanceOperation
+  delegate_vesting_shares: DelegateVestingSharesOperation
+  delete_comment: DeleteCommentOperation
+  comment_options: CommentOptionsOperation
+  set_withdraw_vesting_route: SetWithdrawVestingRouteOperation
+  witness_update: WitnessUpdateOperation
+  witness_set_properties: WitnessSetPropertiesOperation
+  decline_voting_rights: DeclineVotingRightsOperation
+  reset_account: ResetAccountOperation
+  set_reset_account: SetResetAccountOperation
+  transfer_to_savings: TransferToSavingsOperation
+  transfer_from_savings: TransferFromSavingsOperation
+  cancel_transfer_from_savings: CancelTransferFromSavingsOperation
+  limit_order_create: LimitOrderCreateOperation
+  limit_order_create2: LimitOrderCreate2Operation
+  limit_order_cancel: LimitOrderCancelOperation
+  feed_publish: FeedPublishOperation
+  escrow_transfer: EscrowTransferOperation
+  escrow_dispute: EscrowDisputeOperation
+  escrow_release: EscrowReleaseOperation
+  escrow_approve: EscrowApproveOperation
+  recover_account: RecoverAccountOperation
+  request_account_recovery: RequestAccountRecoveryOperation
+  change_recovery_account: ChangeRecoveryAccountOperation
+  create_proposal: CreateProposalOperation
+  update_proposal: UpdateProposalOperation
+  update_proposal_votes: UpdateProposalVotesOperation
+  remove_proposal: RemoveProposalOperation
+}
 
-// Extract operation names and body types for conditional typing
-export type OperationName = Operation[0]
-export type OperationBody<O extends OperationName> = Extract<Operation, [O, any]>[1]
+export type OperationName = keyof OperationPayloadMap
+export type OperationPayload<K extends OperationName> = OperationPayloadMap[K]
+export type OperationBody<O extends OperationName> = OperationPayloadMap[O]
+
+// Operation Union Type
+export type Operation = { [K in OperationName]: [K, OperationPayloadMap[K]] }[OperationName]
 
 export type VirtualOperationName =
   | 'fill_convert_request'

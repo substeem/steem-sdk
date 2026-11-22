@@ -40,43 +40,32 @@ function inlineEsmChunks() {
   }
 }
 
-export default defineConfig({
-  entry: 'src/index.ts',
-  format: ['esm', 'cjs'],
-  // Universal: Node, browsers, workers, and serverless runtimes.
-  // CJS is still forced to `node` by rolldown; ESM stays platform-agnostic.
-  platform: 'neutral',
-  fixedExtension: true,
-  plugins: [inlineEsmChunks()],
-  outputOptions: {
-    comments: {
-      legal: true,
-      annotation: true,
-      jsdoc: false
-    }
-  },
-  exports: {
-    customExports(exports) {
-      const root = exports['.']
-      if (root && typeof root === 'object' && 'import' in root && 'require' in root) {
-        exports['.'] = {
-          import: {
-            types: './dist/index.d.mts',
-            default: root.import
-          },
-          require: {
-            types: './dist/index.d.cts',
-            default: root.require
-          }
-        }
+function createConfig(entry: string, clean: boolean) {
+  return {
+    entry,
+    format: ['esm', 'cjs'] as ('esm' | 'cjs')[],
+    platform: 'neutral' as const,
+    fixedExtension: true,
+    clean,
+    plugins: [inlineEsmChunks()],
+    outputOptions: {
+      comments: {
+        legal: true,
+        annotation: true,
+        jsdoc: false
       }
-      return exports
+    },
+    deps: {
+      alwaysBundle: ['@noble/ciphers', '@noble/curves', '@noble/hashes'],
+      onlyBundle: false as const
     }
-  },
-  deps: {
-    // Bundle ESM-only noble crypto so CJS/serverless consumers do not have to
-    // resolve it themselves.
-    alwaysBundle: ['@noble/ciphers', '@noble/curves', '@noble/hashes'],
-    onlyBundle: false
   }
-})
+}
+
+export default defineConfig([
+  createConfig('src/index.ts', true),
+  createConfig('src/crypto.ts', false),
+  createConfig('src/math.ts', false),
+  createConfig('src/rpc.ts', false),
+  createConfig('src/errors.ts', false)
+])

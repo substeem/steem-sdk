@@ -19,6 +19,17 @@ import {
   Client,
   isCanonical,
   Serializer,
+  SteemError,
+  SteemRPCError,
+  SteemTimeoutError,
+  SteemValidationError,
+  SteemConsensusError,
+  NodeHealthTracker,
+  calculateRCMana,
+  findRCAccounts,
+  getRCMana,
+  getAccountCreationCostRC,
+  createTransaction,
   type AppliedOperation,
   type Block,
   type Operation,
@@ -1101,6 +1112,192 @@ export const coverageTests = async () => {
     // Strictly sorted in ASCII order
     const isSorted = keys.every((val: string, i: number, arr: string[]) => !i || arr[i - 1] <= val)
     return opName === 'witness_set_properties' && keys.includes('new_signing_key') && !keys.includes('url') && isSorted
+  })
+
+  // === Tests for Phase 2 Architectural & Ergonomic Upgrades ===
+  await runTest('Structured error classes inherit properly and expose metadata', () => {
+    const rpcErr = new SteemRPCError('Transaction rejected', {
+      code: -32000,
+      node: 'https://api.steemit.com',
+      method: 'condenser_api.broadcast_transaction_synchronous',
+      rpcData: { detail: 'Missing active authority' }
+    })
+    const timeoutErr = new SteemTimeoutError('RPC timed out', {
+      node: 'https://api.steemit.com',
+      method: 'condenser_api.get_block',
+      timeoutMs: 5000
+    })
+    const validationErr = new SteemValidationError('Invalid key prefix', {
+      field: 'key',
+      value: 'INVALID123',
+      reason: 'Missing STM prefix'
+    })
+    const consensusErr = new SteemConsensusError('Non-canonical signature', {
+      operation: 'vote',
+      txId: 'abc123'
+    })
+
+    return (
+      rpcErr instanceof SteemError &&
+      rpcErr instanceof Error &&
+      rpcErr.name === 'SteemRPCError' &&
+      rpcErr.code === -32000 &&
+      rpcErr.node === 'https://api.steemit.com' &&
+      timeoutErr instanceof SteemError &&
+      timeoutErr.name === 'SteemTimeoutError' &&
+      timeoutErr.timeoutMs === 5000 &&
+      validationErr instanceof SteemError &&
+      validationErr.field === 'key' &&
+      consensusErr instanceof SteemError &&
+      consensusErr.operation === 'vote'
+    )
+  })
+
+  await runTest('NodeHealthTracker manages rolling latency, failures, and cooldowns', () => {
+    const tracker = new NodeHealthTracker({ cooldownMs: 10_000, maxConsecutiveFailures: 2 })
+    const nodeA = 'https://node-a.com'
+    const nodeB = 'https://node-b.com'
+    const nodes = [nodeA, nodeB]
+
+    // Initially both are available
+    if (!tracker.isAvailable(nodeA) || !tracker.isAvailable(nodeB)) return false
+
+    // Record fast success on nodeB and slow success on nodeA
+    tracker.recordSuccess(nodeA, 500)
+    tracker.recordSuccess(nodeB, 50)
+
+    const priority1 = tracker.getPrioritizedNodes(nodes)
+    if (priority1[0] !== nodeB) return false // nodeB has lower latency
+
+    // Fail nodeB twice -> triggers cooldown
+    tracker.recordFailure(nodeB)
+    tracker.recordFailure(nodeB)
+
+    if (tracker.isAvailable(nodeB)) return false // should be in cooldown
+
+    const priority2 = tracker.getPrioritizedNodes(nodes)
+    if (priority2[0] !== nodeA) return false // nodeA should now be prioritized over cooled down nodeB
+
+    return true
+  })
+
+  await runTest('Resource Credits (RC) helpers calculate regeneration and query RC accounts', async () => {
+    // Pure math calculation
+    const regen = calculateRCMana(
+      { current_mana: '2000000000', last_update_time: Math.floor(Date.now() / 1000) - 86400 },
+      '10000000000'
+    )
+    if (regen.current_mana <= 2_000_000_000 || regen.percentage <= 20) return false
+
+    // On-chain RC lookup
+    const rcAccounts = await findRCAccounts(['steemit'])
+    if (!Array.isArray(rcAccounts) || rcAccounts.length === 0 || !rcAccounts[0].rc_manabar) {
+      return false
+    }
+
+    const rcMana = await getRCMana('steemit')
+    if (rcMana.max_mana <= 0 || rcMana.percentage < 0 || rcMana.percentage > 100) {
+      return false
+    }
+
+    const cost = await getAccountCreationCostRC()
+    return cost > 0
+  })
+
+  await runTest('Multi-Client isolation keeps separate configurations and APIs', () => {
+    const mainnetClient = new Client()
+    const testnetClient = new Client('https://testnet.steem.network', {
+      addressPrefix: 'TST',
+      chainId: '46d82ab3543d758fbedae35d87706164b5677cb33ed991263857249505c8f299',
+      timeout: 12_345,
+      retry: 4
+    })
+
+    const cfg1 = mainnetClient.config
+    const cfg2 = testnetClient.config
+
+    if (cfg1.addressPrefix !== 'STM' || cfg2.addressPrefix !== 'TST') return false
+    if (cfg2.chainId !== '46d82ab3543d758fbedae35d87706164b5677cb33ed991263857249505c8f299') return false
+    if (cfg2.timeout !== 12_345 || cfg2.retry !== 4) return false
+
+    // Isolated Transaction created from client inherits client config
+    const tx = testnetClient.createTransaction()
+    if (tx.chainId !== cfg2.chainId || tx.timeout !== 12_345) return false
+
+    // Isolated sub-APIs exist
+    if (!testnetClient.rc || !testnetClient.memo || !testnetClient.utils || !testnetClient.authority) {
+      return false
+    }
+
+    return true
+  })
+
+  await runTest('Transaction offline & multisig workflow (typed addOperation, toJSON, fromJSON, getSigners)', async () => {
+    const tx = createTransaction()
+    tx.transaction = {
+      ref_block_num: 1234,
+      ref_block_prefix: 5678,
+      expiration: '2026-11-22T12:00:00',
+      operations: [],
+      extensions: [],
+      signatures: []
+    }
+
+    // Typed addOperation
+    await tx.addOperation('vote', {
+      voter: 'alice',
+      author: 'bob',
+      permlink: 'test',
+      weight: 10000
+    })
+
+    const priv = PrivateKey.fromLogin('alice', 'pass', 'posting')
+    const pub = priv.createPublic()
+
+    // Sign
+    tx.sign(priv)
+    if (tx.transaction!.signatures.length !== 1) return false
+
+    // toJSON and fromJSON roundtrip
+    const json = tx.toJSON()
+    const restored = Transaction.fromJSON(json)
+    if (restored.transaction!.operations.length !== 1) return false
+
+    // getSigners
+    const signers = tx.getSigners()
+    if (signers.length !== 1 || signers[0].toString() !== pub.toString()) return false
+
+    // isSignedBy
+    const signedOk = await tx.isSignedBy(pub)
+    if (!signedOk) return false
+
+    return true
+  })
+
+  await runTest('Stream handles AbortSignal for graceful shutdown and onBlockProcessed checkpoint', async () => {
+    const controller = new AbortController()
+    const processedBlocks: number[] = []
+
+    // Stream a small range of past blocks, aborting after 2 blocks
+    const pastStart = 100
+    const stream = streamBlockNumbers({
+      from: pastStart,
+      to: pastStart + 5,
+      signal: controller.signal,
+      onBlockProcessed: (num) => {
+        processedBlocks.push(num)
+        if (processedBlocks.length >= 2) {
+          controller.abort()
+        }
+      }
+    })
+
+    const received: number[] = []
+    for await (const num of stream) {
+      received.push(num)
+    }
+
+    return received.length === 2 && processedBlocks.length === 2
   })
 
   console.log(`\nCoverage tests completed: ${passedTests}/${totalTests} passed`)

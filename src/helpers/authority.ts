@@ -1,4 +1,5 @@
 import type { Account, ExtendedAccount, AccountUpdate2Operation, Authority } from '../types.js'
+import { PublicKey } from './PublicKey.js'
 
 /**
  * Checks whether an account has granted authority to a specific account for a given role.
@@ -16,6 +17,29 @@ export const hasAccountAuthority = (
   const auth = account[role]
   if (!auth || !auth.account_auths) return false
   return auth.account_auths.some(([acc, weight]) => acc === authorizedAccount && weight >= 1)
+}
+
+/**
+ * Checks if a list of public keys satisfies the authority weight threshold for an authority object.
+ *
+ * @param authority The Authority object (from account.posting, active, or owner)
+ * @param signingPublicKeys Array of public keys or public key strings that signed the transaction
+ * @returns True if total matching key weight >= weight_threshold
+ */
+export const isAuthoritySatisfied = (
+  authority: Authority,
+  signingPublicKeys: (string | PublicKey)[]
+): boolean => {
+  if (!authority || !authority.key_auths) return false
+  const keyStrs = new Set(signingPublicKeys.map((k) => (typeof k === 'string' ? k : k.toString())))
+  let weight = 0
+  for (const [key, w] of authority.key_auths) {
+    const kStr = typeof key === 'string' ? key : key.toString()
+    if (keyStrs.has(kStr)) {
+      weight += w
+    }
+  }
+  return weight >= (authority.weight_threshold ?? 1)
 }
 
 /**

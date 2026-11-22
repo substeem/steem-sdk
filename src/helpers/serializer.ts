@@ -725,7 +725,7 @@ export const Serializer = {
   // Int8: Int8Serializer,
   Memo: EncryptedMemoSerializer,
   // Object: ObjectSerializer,
-  // Operation: OperationSerializer,
+  Operation: OperationSerializer,
   // Optional: OptionalSerializer,
   Price: PriceSerializer,
   PublicKey: PublicKeySerializer,

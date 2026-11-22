@@ -86,3 +86,8 @@ export const decode = (source: string): Uint8Array => {
   while (it !== size) out[j++] = b256[it++]
   return out
 }
+
+export const base58 = {
+  encode,
+  decode
+}

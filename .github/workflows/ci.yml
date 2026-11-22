@@ -35,6 +35,27 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit
 
+      - name: Verify Zero-Buffer runtime guarantee
+        run: npx tsx tests/zeroBufferTest.ts
+
+      - name: Run Golden Steem byte-vector test suite
+        run: npx tsx tests/goldenVectorTests.ts
+
+      - name: Check bundle size budget (< 60 kB gzipped)
+        run: |
+          node -e "
+            import fs from 'node:fs';
+            import zlib from 'node:zlib';
+            const content = fs.readFileSync('dist/index.mjs');
+            const gzipped = zlib.gzipSync(content);
+            const sizeKb = (gzipped.length / 1024).toFixed(2);
+            console.log('dist/index.mjs gzip size: ' + sizeKb + ' kB');
+            if (gzipped.length > 60 * 1024) {
+              console.error('Bundle size ' + sizeKb + ' kB exceeds 60 kB budget');
+              process.exit(1);
+            }
+          "
+
       - name: Run tests
         run: npm test
         timeout-minutes: 5

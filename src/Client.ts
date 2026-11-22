@@ -1,21 +1,60 @@
-import { callRPC } from './helpers/call.js'
+import { callRPC, callRPCBatch, callWithQuorum } from './helpers/call.js'
 import { config } from './config.js'
-import { Transaction } from './Transaction.js'
+import { Transaction, TransactionOptions } from './Transaction.js'
 import { PrivateKey } from './helpers/PrivateKey.js'
+import { PublicKey } from './helpers/PublicKey.js'
+import { NodeHealthTracker } from './helpers/nodeHealth.js'
+import {
+  streamBlocks,
+  streamOperations,
+  streamBlockNumbers,
+  StreamOptions,
+  StreamOperationsOptions
+} from './helpers/stream.js'
+import {
+  calculateRCMana,
+  findRCAccounts,
+  getRCMana,
+  getAccountCreationCostRC,
+  getRCParams,
+  getRCPool,
+  RCAccount,
+  RCManaResult
+} from './helpers/rc.js'
+import * as memoHelpers from './helpers/memo.js'
+import * as utilsHelpers from './helpers/utils.js'
+import * as authorityHelpers from './helpers/authority.js'
 import type {
   ExtendedAccount,
   DynamicGlobalProperties,
   VestingDelegation,
   Operation,
   BroadcastResult,
-  TransactionType
+  TransactionType,
+  Block,
+  AppliedOperation,
+  AnyOperation,
+  Account,
+  Authority,
+  CommentOptionsOperation,
+  WitnessSetPropertiesOperation,
+  AccountUpdate2Operation
 } from './types.js'
+import type { CommentOptionsConfig, WitnessProps } from './helpers/utils.js'
 
 export interface ClientOptions {
   timeout?: number
   retry?: number
   chainId?: string
   addressPrefix?: string
+}
+
+export interface ClientConfig {
+  addressPrefix: string
+  chainId: string
+  nodes: string[]
+  timeout: number
+  retry: number
 }
 
 export class DatabaseAPI {
@@ -30,7 +69,8 @@ export class DatabaseAPI {
       [names],
       this.client.timeout,
       this.client.retry,
-      this.client.nodes
+      this.client.nodes,
+      this.client.nodeHealth
     )
   }
 
@@ -43,7 +83,8 @@ export class DatabaseAPI {
       [],
       this.client.timeout,
       this.client.retry,
-      this.client.nodes
+      this.client.nodes,
+      this.client.nodeHealth
     )
   }
 
@@ -52,15 +93,16 @@ export class DatabaseAPI {
    */
   async getVestingDelegations(
     account: string,
-    from: string = '',
-    limit: number = 1000
+    from = '',
+    limit = 1000
   ): Promise<VestingDelegation[]> {
     return callRPC<VestingDelegation[]>(
       'condenser_api.get_vesting_delegations',
       [account, from, limit],
       this.client.timeout,
       this.client.retry,
-      this.client.nodes
+      this.client.nodes,
+      this.client.nodeHealth
     )
   }
 
@@ -69,7 +111,14 @@ export class DatabaseAPI {
    */
   async call<T = any>(method: string, params: any[] | object = []): Promise<T> {
     const fullMethod = method.includes('.') ? method : `condenser_api.${method}`
-    return callRPC<T>(fullMethod, params, this.client.timeout, this.client.retry, this.client.nodes)
+    return callRPC<T>(
+      fullMethod,
+      params,
+      this.client.timeout,
+      this.client.retry,
+      this.client.nodes,
+      this.client.nodeHealth
+    )
   }
 }
 
@@ -119,13 +168,189 @@ export class BroadcastAPI {
   }
 }
 
+export class RCAPI {
+  constructor(private client: Client) {}
+
+  /**
+   * Look up RC account data for usernames.
+   */
+  async findRCAccounts(accounts: string[]): Promise<RCAccount[]> {
+    return findRCAccounts(accounts, { client: this.client, timeout: this.client.timeout })
+  }
+
+  /**
+   * Get RC mana and regeneration percentage for an account.
+   */
+  async getRCMana(
+    account: string | RCAccount | Account,
+    headBlockTime?: number
+  ): Promise<RCManaResult> {
+    return getRCMana(account, {
+      client: this.client,
+      headBlockTime,
+      timeout: this.client.timeout
+    })
+  }
+
+  /**
+   * Get dynamic RC resource params.
+   */
+  async getParams(): Promise<any> {
+    return getRCParams({ client: this.client, timeout: this.client.timeout })
+  }
+
+  /**
+   * Get dynamic RC resource pool.
+   */
+  async getPool(): Promise<any> {
+    return getRCPool({ client: this.client, timeout: this.client.timeout })
+  }
+
+  /**
+   * Calculate account creation cost in Resource Credits (RC).
+   */
+  async getAccountCreationCost(): Promise<number> {
+    return getAccountCreationCostRC({ client: this.client, timeout: this.client.timeout })
+  }
+
+  /**
+   * Pure math calculation of RC mana.
+   */
+  calculateRCMana = calculateRCMana
+}
+
+export class ClientMemoAPI {
+  constructor(private client: Client) {}
+
+  encode(
+    privateKey: string | PrivateKey,
+    destinationPublicKey: string | PublicKey,
+    memo: string
+  ): string {
+    return memoHelpers.encode(privateKey, destinationPublicKey, memo)
+  }
+
+  decode(privateKey: string | PrivateKey, memo: string): string {
+    return memoHelpers.decode(privateKey, memo)
+  }
+
+  async encodeForAccount(
+    privateKey: string | PrivateKey,
+    receiverUsername: string,
+    memo: string,
+    keyRole: 'memo' | 'posting' | 'active' = 'memo'
+  ): Promise<string> {
+    if (!memo.startsWith('#')) return memo
+    const [account] = await this.client.database.getAccounts([receiverUsername])
+    if (!account) {
+      throw new Error(`Account '${receiverUsername}' not found`)
+    }
+    const targetKey =
+      keyRole === 'memo'
+        ? account.memo_key
+        : keyRole === 'posting'
+          ? account.posting.key_auths[0]?.[0]
+          : account.active.key_auths[0]?.[0]
+
+    if (!targetKey) {
+      throw new Error(`No ${keyRole} key found for account '${receiverUsername}'`)
+    }
+    return this.encode(privateKey, targetKey, memo)
+  }
+}
+
+export class ClientUtilsAPI {
+  constructor(private client: Client) {}
+
+  signMessage(message: string, key: PrivateKey | string): string {
+    return utilsHelpers.signMessage(message, key)
+  }
+
+  async verifyMessage(
+    message: string,
+    signature: string,
+    accountOrPublicKey: string | PublicKey
+  ): Promise<boolean> {
+    return utilsHelpers.verifyMessage(message, signature, accountOrPublicKey)
+  }
+
+  async getKeyRole(
+    account: string | Account,
+    key: string | PublicKey
+  ): Promise<'owner' | 'active' | 'posting' | 'memo' | null> {
+    return utilsHelpers.getKeyRole(account, key)
+  }
+
+  commentOptions(
+    author: string,
+    permlink: string,
+    options?: CommentOptionsConfig
+  ): ['comment_options', CommentOptionsOperation] {
+    return utilsHelpers.commentOptions(author, permlink, options)
+  }
+
+  buildWitnessSetProperties(
+    owner: string,
+    props: WitnessProps
+  ): ['witness_set_properties', WitnessSetPropertiesOperation] {
+    return utilsHelpers.buildWitnessSetProperties(owner, props)
+  }
+
+  async accountExists(username: string): Promise<boolean> {
+    return utilsHelpers.accountExists(username)
+  }
+
+  async getProfile(username: string): Promise<Record<string, any>> {
+    return utilsHelpers.getProfile(username)
+  }
+}
+
+export class ClientAuthorityAPI {
+  constructor(private client: Client) {}
+
+  hasAccountAuthority(
+    account: Account | ExtendedAccount,
+    role: 'owner' | 'active' | 'posting',
+    authorizedAccount: string
+  ): boolean {
+    return authorityHelpers.hasAccountAuthority(account, role, authorizedAccount)
+  }
+
+  isAuthoritySatisfied(authority: Authority, signingPublicKeys: (string | PublicKey)[]): boolean {
+    return authorityHelpers.isAuthoritySatisfied(authority, signingPublicKeys)
+  }
+
+  grantAccountAuthority(
+    account: Account | ExtendedAccount,
+    role: 'owner' | 'active' | 'posting',
+    authorizedAccount: string,
+    weight = 1
+  ): ['account_update2', AccountUpdate2Operation] {
+    return authorityHelpers.grantAccountAuthority(account, role, authorizedAccount, weight)
+  }
+
+  revokeAccountAuthority(
+    account: Account | ExtendedAccount,
+    role: 'owner' | 'active' | 'posting',
+    authorizedAccount: string
+  ): ['account_update2', AccountUpdate2Operation] {
+    return authorityHelpers.revokeAccountAuthority(account, role, authorizedAccount)
+  }
+}
+
 /**
- * High-level Steem RPC client providing familiar database and broadcast namespaces.
- * Maintains isolated instance-scoped node and timeout configuration without mutating global state.
+ * High-level Steem RPC client providing isolated instance-scoped configuration,
+ * smart circuit breaking, and complete namespace APIs (database, broadcast, rc, memo, utils, authority).
  */
 export class Client {
   readonly database: DatabaseAPI
   readonly broadcast: BroadcastAPI
+  readonly rc: RCAPI
+  readonly memo: ClientMemoAPI
+  readonly utils: ClientUtilsAPI
+  readonly authority: ClientAuthorityAPI
+  readonly nodeHealth: NodeHealthTracker
+
   nodes: string[]
   timeout: number
   retry: number
@@ -142,16 +367,149 @@ export class Client {
     this.retry = options.retry ?? config.retry
     this.chainId = options.chainId
     this.addressPrefix = options.addressPrefix
+    this.nodeHealth = new NodeHealthTracker()
 
     this.database = new DatabaseAPI(this)
     this.broadcast = new BroadcastAPI(this)
+    this.rc = new RCAPI(this)
+    this.memo = new ClientMemoAPI(this)
+    this.utils = new ClientUtilsAPI(this)
+    this.authority = new ClientAuthorityAPI(this)
   }
 
   /**
-   * Call any API method directly (e.g. client.call('condenser_api', 'get_accounts', [['steemit']]))
+   * Returns a resolved snapshot of this client's configuration.
    */
-  async call<T = any>(api: string, method: string, params: any[] | object = []): Promise<T> {
-    const fullMethod = api ? `${api}.${method}` : method
-    return callRPC<T>(fullMethod, params, this.timeout, this.retry, this.nodes)
+  get config(): ClientConfig {
+    return {
+      addressPrefix: this.addressPrefix ?? config.address_prefix,
+      chainId: this.chainId ?? config.chain_id,
+      nodes: [...this.nodes],
+      timeout: this.timeout,
+      retry: this.retry
+    }
+  }
+
+  /**
+   * Call any API method directly:
+   * - client.call('condenser_api.get_accounts', [['steem']])
+   * - client.call('condenser_api', 'get_accounts', [['steem']])
+   */
+  async call<T = any>(
+    apiOrMethod: string,
+    methodOrParams?: any,
+    paramsOrTimeout?: any
+  ): Promise<T> {
+    let fullMethod: string
+    let params: any
+    let customTimeout: number | undefined
+
+    if (typeof methodOrParams === 'string') {
+      fullMethod = `${apiOrMethod}.${methodOrParams}`
+      params = paramsOrTimeout ?? []
+    } else {
+      fullMethod = apiOrMethod
+      params = methodOrParams ?? []
+      if (typeof paramsOrTimeout === 'number') {
+        customTimeout = paramsOrTimeout
+      }
+    }
+
+    return callRPC<T>(
+      fullMethod,
+      params,
+      customTimeout ?? this.timeout,
+      this.retry,
+      this.nodes,
+      this.nodeHealth
+    )
+  }
+
+  /**
+   * Calls `method` once per entry of `paramsList` in a single JSON-RPC batch request.
+   */
+  async callBatch<T = any>(method: string, paramsList: unknown[], timeout?: number): Promise<T[]> {
+    return callRPCBatch<T>(
+      method,
+      paramsList,
+      timeout ?? this.timeout,
+      this.retry,
+      this.nodes,
+      this.nodeHealth
+    )
+  }
+
+  /**
+   * Make a JSON-RPC call with quorum consensus across multiple nodes in this client's pool.
+   */
+  async callWithQuorum<T = any>(
+    method: string,
+    params: any[] | object = [],
+    quorum = 2
+  ): Promise<T> {
+    return callWithQuorum<T>(method, params, quorum, this.nodes)
+  }
+
+  /**
+   * Creates a new Transaction bound to this client's configuration (chainId, nodes, timeout, retry).
+   */
+  createTransaction(operations?: Operation[], options?: TransactionOptions): Transaction {
+    const tx = new Transaction({
+      chainId: this.chainId,
+      nodes: this.nodes,
+      timeout: this.timeout,
+      retry: this.retry,
+      ...options
+    })
+    if (operations && operations.length > 0) {
+      tx.transaction = {
+        expiration: new Date(Date.now() + (options?.expiration ?? 60_000))
+          .toISOString()
+          .slice(0, -5),
+        extensions: [],
+        operations,
+        ref_block_num: 0,
+        ref_block_prefix: 0,
+        signatures: []
+      }
+    }
+    return tx
+  }
+
+  /**
+   * Streams irreversible blocks using this client's nodes.
+   */
+  streamBlocks(options: StreamOptions = {}): AsyncGenerator<Block> {
+    return streamBlocks({ nodes: this.nodes, ...options })
+  }
+
+  /**
+   * Streams block operations using this client's nodes.
+   */
+  streamOperations(
+    options?: StreamOperationsOptions
+  ): AsyncGenerator<AppliedOperation<AnyOperation>>
+  streamOperations<T extends AnyOperation = AnyOperation>(
+    filter: string | string[],
+    options?: StreamOperationsOptions
+  ): AsyncGenerator<AppliedOperation<T>>
+  streamOperations<T extends AnyOperation = AnyOperation>(
+    filterOrOptions?: string | string[] | StreamOperationsOptions,
+    maybeOptions?: StreamOperationsOptions
+  ): AsyncGenerator<AppliedOperation<T>> {
+    if (typeof filterOrOptions === 'string' || Array.isArray(filterOrOptions)) {
+      return streamOperations<T>(filterOrOptions, { nodes: this.nodes, ...maybeOptions })
+    }
+    return streamOperations({
+      nodes: this.nodes,
+      ...filterOrOptions
+    }) as AsyncGenerator<AppliedOperation<T>>
+  }
+
+  /**
+   * Streams block numbers using this client's nodes.
+   */
+  streamBlockNumbers(options: StreamOptions = {}): AsyncGenerator<number> {
+    return streamBlockNumbers({ nodes: this.nodes, ...options })
   }
 }

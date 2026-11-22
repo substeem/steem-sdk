@@ -6,6 +6,7 @@ import { bytesToHex, randomBytes } from '@noble/hashes/utils.js'
 import { callRPC } from './call.js'
 import type {
   CommentOptionsOperation,
+  WitnessSetPropertiesOperation,
   Beneficiary,
   Account,
   ExtendedAccount,
@@ -189,17 +190,17 @@ const reduceFunction = (
 export const buildWitnessSetProperties = (
   owner: string,
   props: WitnessProps
-): ['witness_set_properties', { extensions: never[]; owner: string; props: any }] => {
+): ['witness_set_properties', WitnessSetPropertiesOperation] => {
   if (!owner) {
     throw new Error('Owner account name is required')
   }
   if (!props || typeof props !== 'object') {
     throw new Error('Witness props object is required')
   }
-  const data = {
+  const data: WitnessSetPropertiesOperation = {
     extensions: [],
     owner,
-    props: <any>[]
+    props: []
   }
   for (const key of Object.keys(props)) {
     const val = (props as any)[key]

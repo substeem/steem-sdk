@@ -1,22 +1,32 @@
 import { config } from '../config.js'
 import { CallResponse } from '../types.js'
 import { randomBytes } from '@noble/hashes/utils.js'
+import { SteemRPCError, SteemTimeoutError } from '../errors.js'
+import { defaultNodeHealthTracker, NodeHealthTracker } from './nodeHealth.js'
 
 let rpcIndex = 0
 let restIndex = 0
 let callIdCounter = 1
 
-export class RPCError extends Error {
-  name = 'RPCError'
-  data?: any
-  code: number
-  stack: undefined = undefined
-  constructor(rpcError: { message: string; code: number; data?: any }) {
-    super(rpcError.message)
-    this.code = rpcError.code
-    if ('data' in rpcError) {
-      this.data = rpcError.data
-    }
+export class RPCError extends SteemRPCError {
+  public override readonly name = 'RPCError'
+  public stack: undefined = undefined
+  public data?: any
+
+  constructor(rpcError: {
+    message: string
+    code: number
+    data?: any
+    node?: string
+    method?: string
+  }) {
+    super(rpcError.message, {
+      code: rpcError.code,
+      node: rpcError.node,
+      method: rpcError.method,
+      rpcData: rpcError.data
+    })
+    this.data = rpcError.data
   }
 }
 
@@ -31,19 +41,41 @@ const validateNodeUrl = (url: string): string => {
   return trimmed
 }
 
-const post = async (url: string, body: unknown, timeout: number): Promise<unknown> => {
+const post = async (
+  url: string,
+  body: unknown,
+  timeout: number,
+  method?: string
+): Promise<unknown> => {
   const targetUrl = validateNodeUrl(url)
-  const res = await fetch(targetUrl, {
-    method: 'POST',
-    body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(timeout)
-  })
-  return res.json()
+  try {
+    const res = await fetch(targetUrl, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(timeout)
+    })
+    return await res.json()
+  } catch (err: any) {
+    if (err?.name === 'TimeoutError' || err?.message?.toLowerCase().includes('timeout')) {
+      throw new SteemTimeoutError(`Request to ${targetUrl} timed out after ${timeout}ms`, {
+        node: targetUrl,
+        method,
+        timeoutMs: timeout,
+        cause: err
+      })
+    }
+    throw err
+  }
 }
 
 /** Returns the result of a JSON-RPC response, or throws its error */
-const readResult = (response: CallResponse | undefined, id: number) => {
+const readResult = (
+  response: CallResponse | undefined,
+  id: number,
+  node?: string,
+  method?: string
+) => {
   if (!response || response.id !== id || response.jsonrpc !== '2.0') {
     throw new Error('JSONRPC id mismatch')
   }
@@ -57,7 +89,7 @@ const readResult = (response: CallResponse | undefined, id: number) => {
       'code' in e &&
       !e.message.toLowerCase().includes('Unable to send request to endpoint'.toLowerCase())
     ) {
-      throw new RPCError(e)
+      throw new RPCError({ message: e.message, code: e.code, data: e.data, node, method })
     }
     throw response.error
   }
@@ -77,8 +109,8 @@ const jsonRPCCall = async (
 ) => {
   const id = ++callIdCounter
   try {
-    const response = await post(url, { jsonrpc: '2.0', method, params, id }, timeout)
-    return readResult(response as CallResponse, id)
+    const response = await post(url, { jsonrpc: '2.0', method, params, id }, timeout, method)
+    return readResult(response as CallResponse, id, url, method)
   } catch (e) {
     if (e instanceof RPCError) {
       throw e
@@ -98,51 +130,54 @@ const jsonRPCBatch = async (
   timeout: number
 ) => {
   const body = paramsList.map((params, id) => ({ jsonrpc: '2.0', method, params, id }))
-  const responses = await post(url, body, timeout)
+  const responses = await post(url, body, timeout, method)
   if (!Array.isArray(responses)) {
     throw new Error('JSONRPC batch request not supported')
   }
   return body.map(({ id }) =>
     readResult(
       responses.find((r) => r?.id === id),
-      id
+      id,
+      url,
+      method
     )
   )
 }
 
-/** Sends `request` to the current node, moving to the next node on network or node failure */
+/** Sends `request` to the current node, prioritizing healthy nodes and moving to the next node on failure */
 const withRPCFailover = async <T>(
   request: (node: string) => Promise<T>,
   retry: number,
-  nodes: string[] = config.nodes
+  nodes: string[] = config.nodes,
+  healthTracker: NodeHealthTracker = defaultNodeHealthTracker
 ) => {
   const nodePool = nodes || config.nodes
   if (!Array.isArray(nodePool) || nodePool.length === 0) {
     throw new Error('config.nodes must be a non-empty array of node URLs')
   }
-  const isDefaultPool = nodePool === config.nodes
-  let localIndex = isDefaultPool ? rpcIndex : 0
-  for (let tries = 0; ; tries++) {
-    if (localIndex >= nodePool.length) {
-      localIndex = 0
-    }
+
+  const prioritized = healthTracker.getPrioritizedNodes(nodePool)
+  let lastError: any
+
+  for (let tries = 0; tries <= retry; tries++) {
+    const node = prioritized[tries % prioritized.length]
+    const startTime = performance.now()
     try {
-      const result = await request(nodePool[localIndex])
-      if (isDefaultPool) {
-        rpcIndex = localIndex
-      }
+      const result = await request(node)
+      healthTracker.recordSuccess(node, performance.now() - startTime)
       return result
     } catch (e) {
+      const isTimeout = e instanceof SteemTimeoutError || (e as any)?.name === 'TimeoutError'
+      healthTracker.recordFailure(node, isTimeout)
+      lastError = e
+
       // RPC errors come from the chain; another node would give the same answer
       if (e instanceof RPCError || tries >= retry) {
         throw e
       }
-      localIndex++
-      if (isDefaultPool) {
-        changeRPCNode()
-      }
     }
   }
+  throw lastError ?? new Error(`All ${nodePool.length} nodes failed after ${retry} retries`)
 }
 
 /**
@@ -176,9 +211,15 @@ export const callRPC = async <T = any>(
   params: any[] | object = [],
   timeout = config.timeout,
   retry = config.retry,
-  nodes = config.nodes
+  nodes = config.nodes,
+  healthTracker?: NodeHealthTracker
 ): Promise<T> => {
-  return withRPCFailover((node) => jsonRPCCall(node, method, params, timeout), retry, nodes)
+  return withRPCFailover(
+    (node) => jsonRPCCall(node, method, params, timeout),
+    retry,
+    nodes,
+    healthTracker
+  )
 }
 
 /**
@@ -202,9 +243,15 @@ export const callRPCBatch = async <T = any>(
   paramsList: unknown[],
   timeout = config.timeout,
   retry = config.retry,
-  nodes = config.nodes
+  nodes = config.nodes,
+  healthTracker?: NodeHealthTracker
 ): Promise<T[]> => {
-  return withRPCFailover((node) => jsonRPCBatch(node, method, paramsList, timeout), retry, nodes)
+  return withRPCFailover(
+    (node) => jsonRPCBatch(node, method, paramsList, timeout),
+    retry,
+    nodes,
+    healthTracker
+  )
 }
 
 /**
