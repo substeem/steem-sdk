@@ -1,6 +1,7 @@
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { PrivateKey } from './helpers/PrivateKey.js'
 import {
+  Operation,
   OperationName,
   OperationBody,
   TransactionType,
@@ -32,6 +33,8 @@ export interface TransactionOptions {
   expiration?: number
   chainId?: string
   nodes?: string[]
+  timeout?: number
+  retry?: number
 }
 
 export class Transaction {
@@ -43,6 +46,10 @@ export class Transaction {
 
   nodes?: string[]
 
+  timeout?: number
+
+  retry?: number
+
   private txId?: string
 
   constructor(options?: TransactionOptions | TransactionType | Transaction | any) {
@@ -52,6 +59,8 @@ export class Transaction {
       this.expiration = options.expiration
       this.chainId = options.chainId
       this.nodes = options.nodes ? [...options.nodes] : undefined
+      this.timeout = options.timeout
+      this.retry = options.retry
       if (this.transaction) {
         this.txId = this.digest().txId
       }
@@ -72,6 +81,8 @@ export class Transaction {
         this.expiration = tx.expiration
         this.chainId = tx.chainId
         this.nodes = tx.nodes ? [...tx.nodes] : undefined
+        this.timeout = tx.timeout
+        this.retry = tx.retry
       } else {
         this.transaction = { ...tx }
       }
@@ -84,12 +95,22 @@ export class Transaction {
       if (options.nodes) {
         this.nodes = Array.isArray(options.nodes) ? [...options.nodes] : [options.nodes]
       }
+      if (typeof options.timeout === 'number') {
+        this.timeout = options.timeout
+      }
+      if (typeof options.retry === 'number') {
+        this.retry = options.retry
+      }
       if (this.transaction) {
         this.txId = this.digest().txId
       }
     } else if (
       typeof options === 'object' &&
-      ('expiration' in options || 'chainId' in options || 'nodes' in options)
+      ('expiration' in options ||
+        'chainId' in options ||
+        'nodes' in options ||
+        'timeout' in options ||
+        'retry' in options)
     ) {
       if (typeof options.expiration === 'number') {
         this.expiration = options.expiration
@@ -99,6 +120,12 @@ export class Transaction {
       }
       if (options.nodes) {
         this.nodes = Array.isArray(options.nodes) ? [...options.nodes] : [options.nodes]
+      }
+      if (typeof options.timeout === 'number') {
+        this.timeout = options.timeout
+      }
+      if (typeof options.retry === 'number') {
+        this.retry = options.retry
       }
     }
   }
@@ -139,7 +166,7 @@ export class Transaction {
     if (!this.transaction) {
       await this.createTransaction(this.expiration)
     }
-    this.transaction!.operations.push([operationName, operationBody])
+    this.transaction!.operations.push([operationName, operationBody] as Operation)
   }
 
   /**
@@ -194,14 +221,16 @@ export class Transaction {
     }
 
     const synchronous = typeof optionsOrSync === 'boolean' ? optionsOrSync : true
-    const timeout = typeof optionsOrSync === 'number' ? optionsOrSync * 1000 : config.timeout
+    const timeout =
+      typeof optionsOrSync === 'number' ? optionsOrSync * 1000 : (this.timeout ?? config.timeout)
+    const effectiveRetry = retry !== config.retry ? retry : (this.retry ?? config.retry)
     const method = synchronous
       ? 'condenser_api.broadcast_transaction_synchronous'
       : 'condenser_api.broadcast_transaction'
 
     let res: any
     try {
-      res = await callRPC(method, [this.transaction], timeout, retry, this.nodes)
+      res = await callRPC(method, [this.transaction], timeout, effectiveRetry, this.nodes)
     } catch (e: any) {
       if (
         e instanceof RPCError &&
@@ -302,8 +331,8 @@ export class Transaction {
           transaction_id: this.txId,
           expiration: this.transaction?.expiration
         },
-        undefined,
-        undefined,
+        this.timeout,
+        this.retry,
         this.nodes
       )
     } catch {
@@ -321,8 +350,8 @@ export class Transaction {
     const props = await cachedRPC(
       'condenser_api.get_dynamic_global_properties',
       [],
-      undefined,
-      undefined,
+      this.timeout,
+      this.retry,
       this.nodes
     )
     const bytes = hexToBytes(props.head_block_id)

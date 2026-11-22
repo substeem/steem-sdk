@@ -53,9 +53,7 @@ const OPERATION_IDS = {
   create_proposal: 44,
   update_proposal_votes: 45,
   remove_proposal: 46,
-  update_proposal: 47,
-  collateralized_convert: 48,
-  recurrent_transfer: 49
+  update_proposal: 47
 } as const
 
 type OperationId = (typeof OPERATION_IDS)[keyof typeof OPERATION_IDS]
@@ -127,7 +125,12 @@ const AssetSerializer = (buffer: ByteBuffer, data: string | Asset) => {
 }
 
 const DateSerializer = (buffer: ByteBuffer, data: string) => {
-  buffer.writeUint32(Math.floor(new Date(data + 'Z').getTime() / 1000))
+  const dateStr = data.endsWith('Z') ? data : data + 'Z'
+  const time = new Date(dateStr).getTime()
+  if (isNaN(time)) {
+    throw new Error(`Invalid date string: ${data}`)
+  }
+  buffer.writeUint32(Math.floor(time / 1000))
 }
 
 const PublicKeySerializer = (buffer: ByteBuffer, data: string | PublicKey) => {
@@ -678,36 +681,6 @@ OperationSerializers.update_proposal = OperationDataSerializer(OPERATION_IDS.upd
     ArraySerializer(StaticVariantSerializer([VoidSerializer, ProposalUpdateSerializer]))
   ]
 ])
-
-OperationSerializers.collateralized_convert = OperationDataSerializer(
-  OPERATION_IDS.collateralized_convert,
-  [
-    ['owner', StringSerializer],
-    ['requestid', UInt32Serializer],
-    ['amount', AssetSerializer]
-  ]
-)
-
-OperationSerializers.recurrent_transfer = OperationDataSerializer(
-  OPERATION_IDS.recurrent_transfer,
-  [
-    ['from', StringSerializer],
-    ['to', StringSerializer],
-    ['amount', AssetSerializer],
-    ['memo', StringSerializer],
-    ['recurrence', UInt16Serializer],
-    ['executions', UInt16Serializer],
-    [
-      'extensions',
-      ArraySerializer(
-        ObjectSerializer([
-          ['type', UInt8Serializer],
-          ['value', ObjectSerializer([['pair_id', UInt8Serializer]])]
-        ])
-      )
-    ]
-  ]
-)
 
 const OperationSerializer = (buffer: ByteBuffer, operation: Operation) => {
   const serializer = OperationSerializers[operation[0]]

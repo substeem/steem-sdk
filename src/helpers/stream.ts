@@ -44,6 +44,8 @@ async function* followChain<T>(
   if (!Number.isInteger(next) || next < 1) {
     throw new Error('from must be a block number >= 1')
   }
+  let retryCount = 0
+  let lastRetriedBlock = -1
   while (next <= to) {
     if (next > lib) {
       await sleep(POLL_INTERVAL)
@@ -61,11 +63,36 @@ async function* followChain<T>(
     const count = Math.min(Math.min(lib, to) - next + 1, BATCH_SIZE)
     const results = await fetchBatch(Array.from({ length: count }, (_, i) => next + i))
     for (const result of results) {
-      if (result === null) {
-        // The node we hit is behind the one that reported `lib`; retry from here
+      if (result === null || result === undefined) {
+        if (lastRetriedBlock === next) {
+          retryCount++
+          if (retryCount > 10) {
+            // After 10 consecutive retries on the same block, verify if block exists
+            const check = await callRPC<Block | null>(
+              'condenser_api.get_block',
+              [[next]],
+              undefined,
+              undefined,
+              nodes
+            )
+            if (!check) {
+              await sleep(POLL_INTERVAL)
+              break
+            } else {
+              // Block exists on chain; advance to avoid permanent stall
+              next++
+              retryCount = 0
+              break
+            }
+          }
+        } else {
+          lastRetriedBlock = next
+          retryCount = 1
+        }
         await sleep(POLL_INTERVAL)
         break
       }
+      retryCount = 0
       yield [next++, result]
     }
   }
@@ -182,8 +209,8 @@ export async function* streamOperations<T extends AnyOperation = AnyOperation>(
       undefined,
       nodes
     )
-    // Every block has a producer_reward virtual op, so an empty list means the node lacks the block yet
-    return lists.map((ops) => (ops.length ? ops : null))
+    // Return operations array; null/undefined means the node lacks the block yet
+    return lists.map((ops) => (Array.isArray(ops) ? ops : null))
   })
 
   for await (const [, ops] of blocks) {

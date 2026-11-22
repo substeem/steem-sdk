@@ -17,10 +17,13 @@ import {
   streamBlockNumbers,
   streamOperations,
   Client,
+  isCanonical,
+  Serializer,
   type AppliedOperation,
   type Block,
   type Operation,
-  type Account
+  type Account,
+  type TransactionType
 } from '../src/index.js'
 
 // Test data
@@ -654,7 +657,7 @@ export const coverageTests = async () => {
   await runTest('Client.broadcast.sign', async () => {
     const client = new Client()
     const privKey = PrivateKey.fromString(testPrivateKey)
-    const rawTx = {
+    const rawTx: TransactionType = {
       expiration: '2026-11-19T12:00:00',
       extensions: [],
       operations: [
@@ -949,12 +952,155 @@ export const coverageTests = async () => {
   await runTest('utils.getRequiredRole', () => {
     const p1 = utils.getRequiredRole('vote') === 'posting'
     const p2 = utils.getRequiredRole('comment') === 'posting'
-    const p3 = utils.getRequiredRole('custom_json') === 'posting'
+    const p3 = utils.getRequiredRole('comment_options') === 'posting'
+    const p4 = utils.getRequiredRole('custom_json') === 'posting'
     const a1 = utils.getRequiredRole('transfer') === 'active'
     const a2 = utils.getRequiredRole('delegate_vesting_shares') === 'active'
     const o1 = utils.getRequiredRole('account_update') === 'owner'
     const o2 = utils.getRequiredRole('change_recovery_account') === 'owner'
-    return p1 && p2 && p3 && a1 && a2 && o1 && o2
+    return p1 && p2 && p3 && p4 && a1 && a2 && o1 && o2
+  })
+
+  // High & Medium priority audit regression tests
+  console.log('Testing audit fixes and consensus safeguards...')
+
+  await runTest('PrivateKey.sign generates canonical signatures', () => {
+    const key = PrivateKey.randomKey()
+    for (let i = 0; i < 25; i++) {
+      const hash = new Uint8Array(32)
+      hash[0] = i
+      hash[31] = i * 7
+      const sig = key.sign(hash)
+      if (!isCanonical(sig.toBuffer())) {
+        return false
+      }
+    }
+    return true
+  })
+
+  await runTest('PrivateKey.fromSeed handles edge cases safely', () => {
+    let emptyStringThrew = false
+    try {
+      PrivateKey.fromSeed('')
+    } catch {
+      emptyStringThrew = true
+    }
+
+    let emptyBytesThrew = false
+    try {
+      PrivateKey.fromSeed(new Uint8Array(0))
+    } catch {
+      emptyBytesThrew = true
+    }
+
+    // Odd-length string: must not crash with unpadded hex error, should UTF-8 encode
+    const oddKey = PrivateKey.fromSeed('abc')
+    const oddOk = oddKey instanceof PrivateKey
+
+    // Valid even hex string
+    const hexKey = PrivateKey.fromSeed('0123456789abcdef')
+    const hexOk = hexKey instanceof PrivateKey
+
+    return emptyStringThrew && emptyBytesThrew && oddOk && hexOk
+  })
+
+  await runTest('Serializer DateSerializer handles ISO with and without Z', async () => {
+    const tx1 = new Transaction()
+    const tx2 = new Transaction()
+    const nowIsoNoZ = '2026-11-22T12:00:00'
+    const nowIsoWithZ = '2026-11-22T12:00:00Z'
+
+    await tx1.create([['vote', { voter: 'a', author: 'b', permlink: 'c', weight: 100 }]])
+    tx1.transaction!.expiration = nowIsoNoZ
+    const d1 = tx1.digest()
+
+    await tx2.create([['vote', { voter: 'a', author: 'b', permlink: 'c', weight: 100 }]])
+    tx2.transaction!.expiration = nowIsoWithZ
+    const d2 = tx2.digest()
+
+    return d1.txId === d2.txId
+  })
+
+  await runTest('PublicKey decodes custom testnet prefix and reflects dynamic config', () => {
+    const key = PrivateKey.randomKey()
+    const customPub = key.createPublic('TEST')
+    const pubStr = customPub.toString()
+    const decoded = PublicKey.fromString(pubStr)
+
+    const prevPrefix = config.address_prefix
+    try {
+      config.address_prefix = 'TST'
+      const dynamicPub = key.createPublic()
+      const dynamicOk = dynamicPub.prefix === 'TST' && dynamicPub.toString().startsWith('TST')
+      return decoded.prefix === 'TEST' && dynamicOk
+    } finally {
+      config.address_prefix = prevPrefix
+    }
+  })
+
+  await runTest('authority.revokeAccountAuthority enforces weight threshold', () => {
+    const mockAcc: any = {
+      name: 'alice',
+      active: {
+        weight_threshold: 2,
+        account_auths: [
+          ['bob', 1],
+          ['charlie', 1]
+        ],
+        key_auths: []
+      }
+    }
+
+    // Removing 'bob' leaves total weight 1, which is below threshold 2 -> must throw
+    let lockoutThrew = false
+    try {
+      authority.revokeAccountAuthority(mockAcc, 'active', 'bob')
+    } catch {
+      lockoutThrew = true
+    }
+    return lockoutThrew
+  })
+
+  await runTest('Signature.from validates length and recovery byte', () => {
+    let wrongLengthThrew = false
+    try {
+      Signature.from('1234')
+    } catch {
+      wrongLengthThrew = true
+    }
+
+    let invalidRecoveryThrew = false
+    try {
+      // 130 chars with invalid recovery header 'ff'
+      Signature.from('ff' + '00'.repeat(64))
+    } catch {
+      invalidRecoveryThrew = true
+    }
+
+    return wrongLengthThrew && invalidRecoveryThrew
+  })
+
+  await runTest('Client handles empty array and DatabaseAPI auto-prefix', async () => {
+    const client = new Client([])
+    const fallbackOk = client.nodes.length > 0 && client.nodes[0] === config.nodes[0]
+
+    // DatabaseAPI.call without condenser_api prefix
+    const accounts = await client.database.call('get_accounts', [['steemit']])
+    const prefixOk = Array.isArray(accounts) && accounts.length > 0
+
+    return fallbackOk && prefixOk
+  })
+
+  await runTest('utils.buildWitnessSetProperties handles optional null properties', () => {
+    const [opName, opData] = utils.buildWitnessSetProperties('testwitness', {
+      key: 'STM8m5UgaFAAYQRuaNejYdS8FVLVp9Ss3K1qAVk5de6F8s3HnVbvA',
+      new_signing_key: null,
+      url: undefined
+    })
+    const keys = opData.props.map((p: any) => p[0])
+    // Strictly sorted in ASCII order
+    const isSorted = keys.every((val: string, i: number, arr: string[]) => !i || arr[i - 1] <= val)
+    return opName === 'witness_set_properties' && keys.includes('new_signing_key') && !keys.includes('url') && isSorted
   })
 
   console.log(`\nCoverage tests completed: ${passedTests}/${totalTests} passed`)

@@ -46,8 +46,8 @@ export const grantAccountAuthority = (
     currentAccountAuths.push([authorizedAccount, weight])
   }
 
-  // Steem consensus rule: account_auths MUST be sorted alphabetically by account name
-  currentAccountAuths.sort((a, b) => a[0].localeCompare(b[0]))
+  // Steem consensus rule: account_auths MUST be sorted by ASCII/code-point order
+  currentAccountAuths.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
 
   const updatedAuthority: Authority = {
     weight_threshold: currentAuth?.weight_threshold ?? 1,
@@ -86,16 +86,21 @@ export const revokeAccountAuthority = (
     ? currentAuth.account_auths.filter(([a]) => a !== authorizedAccount)
     : []
 
-  filteredAccountAuths.sort((a, b) => a[0].localeCompare(b[0]))
+  filteredAccountAuths.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
 
   const currentKeyAuths: Authority['key_auths'] = currentAuth?.key_auths
     ? [...currentAuth.key_auths]
     : []
 
-  // Lockout prevention check: do not allow removing authority if no keys or accounts remain
-  if (filteredAccountAuths.length === 0 && currentKeyAuths.length === 0) {
+  const threshold = currentAuth?.weight_threshold ?? 1
+  const totalAccountWeight = filteredAccountAuths.reduce((sum, [, w]) => sum + w, 0)
+  const totalKeyWeight = currentKeyAuths.reduce((sum, [, w]) => sum + w, 0)
+  const totalRemainingWeight = totalAccountWeight + totalKeyWeight
+
+  // Lockout prevention check: do not allow removing authority if total remaining weight is below threshold
+  if (totalRemainingWeight < threshold) {
     throw new Error(
-      `Cannot revoke authority: removing '${authorizedAccount}' leaves role '${role}' with no valid authorities.`
+      `Cannot revoke authority: removing '${authorizedAccount}' leaves total remaining weight (${totalRemainingWeight}) below threshold (${threshold}) for role '${role}'.`
     )
   }
 

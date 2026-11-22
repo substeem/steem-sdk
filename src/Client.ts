@@ -7,7 +7,8 @@ import type {
   DynamicGlobalProperties,
   VestingDelegation,
   Operation,
-  BroadcastResult
+  BroadcastResult,
+  TransactionType
 } from './types.js'
 
 export interface ClientOptions {
@@ -67,7 +68,8 @@ export class DatabaseAPI {
    * Generic database/condenser_api call.
    */
   async call<T = any>(method: string, params: any[] | object = []): Promise<T> {
-    return callRPC<T>(method, params, this.client.timeout, this.client.retry, this.client.nodes)
+    const fullMethod = method.includes('.') ? method : `condenser_api.${method}`
+    return callRPC<T>(fullMethod, params, this.client.timeout, this.client.retry, this.client.nodes)
   }
 }
 
@@ -83,7 +85,9 @@ export class BroadcastAPI {
   ): Promise<BroadcastResult> {
     const tx = new Transaction({
       chainId: this.client.chainId,
-      nodes: this.client.nodes
+      nodes: this.client.nodes,
+      timeout: this.client.timeout,
+      retry: this.client.retry
     })
     await tx.create(operations)
     const keys = Array.isArray(key) ? key : [key]
@@ -96,17 +100,22 @@ export class BroadcastAPI {
   /**
    * Sign a transaction object with private key (compatibility wrapper).
    */
-  sign(transaction: any, key: PrivateKey | PrivateKey[]): any {
+  sign(
+    transaction: TransactionType | Transaction | any,
+    key: PrivateKey | PrivateKey[]
+  ): TransactionType {
     const tx = new Transaction({
       transaction,
       chainId: this.client.chainId,
-      nodes: this.client.nodes
+      nodes: this.client.nodes,
+      timeout: this.client.timeout,
+      retry: this.client.retry
     })
     const keys = Array.isArray(key) ? key : [key]
     for (const k of keys) {
       tx.sign(k)
     }
-    return tx.transaction
+    return tx.transaction!
   }
 }
 
@@ -124,7 +133,7 @@ export class Client {
   addressPrefix?: string
 
   constructor(address?: string | string[], options: ClientOptions = {}) {
-    if (address) {
+    if (address && (!Array.isArray(address) || address.length > 0)) {
       this.nodes = Array.isArray(address) ? [...address] : [address]
     } else {
       this.nodes = [...config.nodes]

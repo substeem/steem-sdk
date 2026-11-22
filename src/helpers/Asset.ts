@@ -13,7 +13,14 @@ export class Asset {
 
   /** Create a new Asset instance from a string, e.g. `42.000 STEEM`. */
   static fromString(string: string, expectedSymbol: string | null = null): Asset {
-    const [amountString, symbol] = string.split(' ')
+    if (typeof string !== 'string' || !string.trim()) {
+      throw new Error(`Invalid asset string: '${string}'`)
+    }
+    const parts = string.trim().split(/\s+/)
+    if (parts.length !== 2) {
+      throw new Error(`Invalid asset format, expected 'amount symbol': '${string}'`)
+    }
+    const [amountString, symbol] = parts
     if (['STEEM', 'VESTS', 'SBD', 'TESTS', 'TBD'].indexOf(symbol) === -1) {
       throw new Error(`Invalid asset symbol: ${symbol}`)
     }

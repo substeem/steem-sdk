@@ -512,13 +512,19 @@ export class ByteBuffer {
     let value = 0 >>> 0
     let b: number
     do {
+      if (offset >= this.limit || offset >= this.view.byteLength) {
+        throw new RangeError('Index out of bounds')
+      }
       b = this.view.getUint8(offset++)
       if (c < 5) {
         value |= (b & 0x7f) << (7 * c)
       }
       ++c
+      if (c > 5) {
+        throw new Error('Malformed varint32: exceeds 5 bytes')
+      }
     } while ((b & 0x80) !== 0)
-    value |= 0
+    value >>>= 0
 
     if (relative) {
       this.offset = offset

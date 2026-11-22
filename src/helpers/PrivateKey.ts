@@ -96,13 +96,22 @@ export class PrivateKey {
    */
   static fromSeed(seed: string | Uint8Array): PrivateKey {
     if (typeof seed === 'string') {
-      const isHex = /^[0-9a-fA-F]+$/.test(seed)
+      if (!seed) {
+        throw new Error('Seed must be a non-empty string or Uint8Array')
+      }
+      const isHex = seed.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(seed)
       if (isHex) {
         seed = hexToBytes(seed)
       } else {
         // Convert non-hex string to Uint8Array using UTF-8 encoding
         seed = new TextEncoder().encode(seed)
       }
+    } else if (seed instanceof Uint8Array) {
+      if (seed.length === 0) {
+        throw new Error('Seed must be a non-empty string or Uint8Array')
+      }
+    } else {
+      throw new Error('Seed must be a non-empty string or Uint8Array')
     }
     return new PrivateKey(sha256(seed))
   }
@@ -122,20 +131,36 @@ export class PrivateKey {
   }
 
   /**
-   * Signs a 32-byte message hash using ECDSA and returns a recoverable signature.
-   * The signature includes recovery information to allow public key recovery.
+   * Signs a 32-byte message hash using ECDSA and returns a recoverable canonical signature.
+   * Steem consensus requires canonical signatures (Graphene canonical form); signatures that
+   * do not satisfy this check are rejected by Steem witness nodes.
    *
    * @param message - 32-byte message hash to sign (Uint8Array)
    * @returns Signature object containing the signature data
    */
   sign(message: Uint8Array): Signature {
-    const rv = secp256k1.sign(message, this.key, {
-      extraEntropy: true,
-      format: 'recovered',
-      prehash: false // prehash does sha256 on the message
-    })
-    const recovery = parseInt(bytesToHex(rv.subarray(0, 1)), 16)
-    return Signature.from((recovery + 31).toString(16) + bytesToHex(rv.subarray(1)))
+    let count = 0
+    while (true) {
+      let extraEntropy: Uint8Array | undefined
+      if (count > 0) {
+        extraEntropy = new Uint8Array(32)
+        let n = count
+        for (let i = 31; i >= 0 && n > 0; i--) {
+          extraEntropy[i] = n & 0xff
+          n = Math.floor(n / 256)
+        }
+      }
+      const rv = secp256k1.sign(message, this.key, {
+        extraEntropy,
+        format: 'recovered',
+        prehash: false
+      })
+      if (isCanonical(rv)) {
+        const recovery = parseInt(bytesToHex(rv.subarray(0, 1)), 16)
+        return Signature.from((recovery + 31).toString(16) + bytesToHex(rv.subarray(1)))
+      }
+      count++
+    }
   }
 
   /**
@@ -193,6 +218,20 @@ export class PrivateKey {
   static randomKey(): PrivateKey {
     return new PrivateKey(secp256k1.keygen().secretKey)
   }
+}
+
+/**
+ * Checks if a 65-byte compact signature conforms to Steem's Graphene canonical signature requirement.
+ * Signature layout: byte 0 is recovery byte (31..34), bytes 1..32 are R, bytes 33..64 are S.
+ * Steem nodes reject transactions whose signatures violate canonical form.
+ */
+export const isCanonical = (sig: Uint8Array): boolean => {
+  return (
+    !(sig[1] & 0x80) &&
+    !(sig[1] === 0 && !(sig[2] & 0x80)) &&
+    !(sig[33] & 0x80) &&
+    !(sig[33] === 0 && !(sig[34] & 0x80))
+  )
 }
 
 const doubleSha256 = (input: Uint8Array) => {

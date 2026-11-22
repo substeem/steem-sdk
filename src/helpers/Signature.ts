@@ -20,27 +20,39 @@ export class Signature {
   }
 
   /**
-   * Creates a Signature from a hex string.
-   * @param string 130-character hex string containing signature and recovery data
+   * Creates a Signature from a hex string or 65-byte Uint8Array.
+   * @param string 130-character hex string or 65-byte Uint8Array containing recovery and signature data
    * @returns New Signature instance
-   * @throws Error if input is not a string
+   * @throws Error if input length or recovery byte is invalid
    */
-  static from(string: string) {
+  static from(string: string | Uint8Array): Signature {
+    let temp: Uint8Array
     if (typeof string === 'string') {
-      const temp = hexToBytes(string)
-      let recovery = parseInt(bytesToHex(temp.subarray(0, 1)), 16) - 31
-      let compressed = true
-      // non-compressed signatures have -4
-      // https://github.com/bitcoin/bitcoin/blob/95ea54ba089610019a74c1176a2c7c0dba144b1c/src/key.cpp#L257
-      if (recovery < 0) {
-        compressed = false
-        recovery = recovery + 4
+      if (string.length !== 130) {
+        throw new Error(`Signature string must be exactly 130 hex characters, got ${string.length}`)
       }
-      const data = temp.subarray(1)
-      return new Signature(data, recovery, compressed)
+      temp = hexToBytes(string)
+    } else if (string instanceof Uint8Array) {
+      if (string.length !== 65) {
+        throw new Error(`Signature bytes must be exactly 65 bytes, got ${string.length}`)
+      }
+      temp = string
     } else {
-      throw new Error('Expected string for data')
+      throw new Error('Expected 130-char hex string or 65-byte Uint8Array for signature')
     }
+    let recovery = temp[0] - 31
+    let compressed = true
+    // non-compressed signatures have -4
+    // https://github.com/bitcoin/bitcoin/blob/95ea54ba089610019a74c1176a2c7c0dba144b1c/src/key.cpp#L257
+    if (recovery < 0) {
+      compressed = false
+      recovery = recovery + 4
+    }
+    if (recovery < 0 || recovery > 3) {
+      throw new Error(`Invalid signature recovery byte: ${temp[0]}`)
+    }
+    const data = temp.subarray(1)
+    return new Signature(data, recovery, compressed)
   }
 
   /**

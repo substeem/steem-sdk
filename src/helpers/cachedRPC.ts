@@ -26,7 +26,12 @@ export const cachedRPC = <T = any>(
     if (now - entry.time > CACHE_MS) cache.delete(k)
   }
   const result = callRPC<T>(method, params, timeout, retry, nodes)
-  cache.set(key, { time: now, result })
-  result.catch(() => cache.delete(key))
+  const entry = { time: now, result }
+  cache.set(key, entry)
+  result.catch(() => {
+    if (cache.get(key) === entry) {
+      cache.delete(key)
+    }
+  })
   return result
 }

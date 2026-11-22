@@ -144,12 +144,6 @@ export interface ConvertOperation {
   amount: Asset | string
 }
 
-export interface CollateralizedConvertOperation {
-  owner: string
-  requestid: number
-  amount: Asset | string
-}
-
 export interface CustomOperation {
   required_auths: string[]
   id: number
@@ -362,23 +356,6 @@ export interface ChangeRecoveryAccountOperation {
   extensions: []
 }
 
-export interface TransferOperation {
-  from: string
-  to: string
-  amount: Asset | string
-  memo: string
-}
-
-export interface RecurrentTransferOperation {
-  from: string
-  to: string
-  amount: Asset | string
-  memo: string
-  recurrence: number
-  executions: number
-  extensions: Array<{ type: number; value: { pair_id: number } }>
-}
-
 export interface CreateProposalOperation {
   creator: string
   receiver: string
@@ -426,7 +403,6 @@ export type Operation =
   | ['account_witness_vote', AccountWitnessVoteOperation]
   | ['account_witness_proxy', AccountWitnessProxyOperation]
   | ['convert', ConvertOperation]
-  | ['collateralized_convert', CollateralizedConvertOperation]
   | ['custom', CustomOperation]
   | ['custom_json', CustomJsonOperation]
   | ['claim_account', ClaimAccountOperation]
@@ -455,7 +431,6 @@ export type Operation =
   | ['recover_account', RecoverAccountOperation]
   | ['request_account_recovery', RequestAccountRecoveryOperation]
   | ['change_recovery_account', ChangeRecoveryAccountOperation]
-  | ['recurrent_transfer', RecurrentTransferOperation]
   | ['create_proposal', CreateProposalOperation]
   | ['update_proposal', UpdateProposalOperation]
   | ['update_proposal_votes', UpdateProposalVotesOperation]
@@ -497,14 +472,10 @@ export type VirtualOperationName =
   | 'pow_reward'
   | 'vesting_shares_split'
   | 'account_created'
-  | 'fill_collateralized_convert_request'
   | 'system_warning'
-  | 'fill_recurrent_transfer'
-  | 'failed_recurrent_transfer'
   | 'limit_order_cancelled'
   | 'producer_missed'
   | 'proposal_fee'
-  | 'collateralized_convert_immediate_conversion'
   | 'escrow_approved'
   | 'escrow_rejected'
   | 'proxy_cleared'
@@ -522,7 +493,7 @@ export type Extension = [] | [string, any] | any[]
 export interface TransactionType {
   expiration: string
   extensions: Extension[]
-  operations: [OperationName, OperationBody<OperationName>][]
+  operations: Operation[]
   ref_block_num: number
   ref_block_prefix: number
   signatures: string[]

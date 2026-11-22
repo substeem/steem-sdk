@@ -147,10 +147,14 @@ export const getKeyRole = async (
   } else if (key instanceof PublicKey) {
     pubKeyStr = key.toString()
   } else if (typeof key === 'string') {
-    if (key.startsWith(config.address_prefix)) {
-      pubKeyStr = key
-    } else {
-      pubKeyStr = PrivateKey.fromString(key).createPublic().toString()
+    try {
+      if (key.startsWith(config.address_prefix) || key.length >= 50) {
+        pubKeyStr = PublicKey.fromString(key).toString()
+      } else {
+        pubKeyStr = PrivateKey.fromString(key).createPublic().toString()
+      }
+    } catch {
+      return null
     }
   } else {
     return null

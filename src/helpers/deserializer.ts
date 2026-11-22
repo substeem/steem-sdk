@@ -16,6 +16,11 @@ const UInt32Deserializer = (b: ByteBuffer) => {
 
 const BinaryDeserializer = (b: ByteBuffer) => {
   const len = <number>b.readVarint32()
+  if (len < 0 || b.offset + len > b.limit) {
+    throw new RangeError(
+      `Buffer underflow: requested ${len} bytes, but only ${b.limit - b.offset} available`
+    )
+  }
   const bCopy = b.copy(b.offset, b.offset + len)
   b.skip(len)
   return new Uint8Array(bCopy.toBuffer())
@@ -30,8 +35,9 @@ const BufferDeserializer = (keyDeserializers: any) => (buf: Uint8Array) => {
     try {
       obj[key] = deserializer(buffer)
     } catch (error: any) {
-      error.message = `${key}: ${error.message}`
-      throw error
+      const err = new Error(`${key}: ${error?.message || error}`)
+      ;(err as any).cause = error
+      throw err
     }
   }
   return obj
@@ -39,12 +45,16 @@ const BufferDeserializer = (keyDeserializers: any) => (buf: Uint8Array) => {
 
 function fixedBuf(b: ByteBuffer, len: number) {
   if (!b) {
-    throw Error('No buffer found on first parameter')
-  } else {
-    const bCopy = b.copy(b.offset, b.offset + len)
-    b.skip(len)
-    return new Uint8Array(bCopy.toBuffer())
+    throw new Error('No buffer found on first parameter')
   }
+  if (len < 0 || b.offset + len > b.limit) {
+    throw new RangeError(
+      `Buffer underflow: requested ${len} bytes, but only ${b.limit - b.offset} available`
+    )
+  }
+  const bCopy = b.copy(b.offset, b.offset + len)
+  b.skip(len)
+  return new Uint8Array(bCopy.toBuffer())
 }
 
 const EncryptedMemoDeserializer = BufferDeserializer([

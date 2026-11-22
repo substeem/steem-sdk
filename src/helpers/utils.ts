@@ -125,52 +125,46 @@ export const operations = {
   update_proposal_votes: 45,
   remove_proposal: 46,
   update_proposal: 47,
-  collateralized_convert: 48,
-  recurrent_transfer: 49,
   // virtual ops
-  fill_convert_request: 50,
-  author_reward: 51,
-  curation_reward: 52,
-  comment_reward: 53,
-  liquidity_reward: 54,
-  interest: 55,
-  fill_vesting_withdraw: 56,
-  fill_order: 57,
-  shutdown_witness: 58,
-  fill_transfer_from_savings: 59,
-  hardfork: 60,
-  comment_payout_update: 61,
-  return_vesting_delegation: 62,
-  comment_benefactor_reward: 63,
-  producer_reward: 64,
-  clear_null_account_balance: 65,
-  proposal_pay: 66,
-  sps_fund: 67,
-  hardfork_steem: 68,
-  hardfork_steem_restore: 69,
-  delayed_voting: 70,
-  consolidate_treasury_balance: 71,
-  effective_comment_vote: 72,
-  ineffective_delete_comment: 73,
-  sps_convert: 74,
-  expired_account_notification: 75,
-  changed_recovery_account: 76,
-  transfer_to_vesting_completed: 77,
-  pow_reward: 78,
-  vesting_shares_split: 79,
-  account_created: 80,
-  fill_collateralized_convert_request: 81,
-  system_warning: 82,
-  fill_recurrent_transfer: 83,
-  failed_recurrent_transfer: 84,
-  limit_order_cancelled: 85,
-  producer_missed: 86,
-  proposal_fee: 87,
-  collateralized_convert_immediate_conversion: 88,
-  escrow_approved: 89,
-  escrow_rejected: 90,
-  proxy_cleared: 91,
-  declined_voting_rights: 92
+  fill_convert_request: 56,
+  author_reward: 57,
+  curation_reward: 58,
+  comment_reward: 59,
+  liquidity_reward: 60,
+  interest: 61,
+  fill_vesting_withdraw: 62,
+  fill_order: 63,
+  shutdown_witness: 64,
+  fill_transfer_from_savings: 65,
+  hardfork: 66,
+  comment_payout_update: 67,
+  return_vesting_delegation: 68,
+  comment_benefactor_reward: 69,
+  producer_reward: 70,
+  clear_null_account_balance: 71,
+  proposal_pay: 72,
+  sps_fund: 73,
+  hardfork_steem: 74,
+  hardfork_steem_restore: 75,
+  delayed_voting: 76,
+  consolidate_treasury_balance: 77,
+  effective_comment_vote: 78,
+  ineffective_delete_comment: 79,
+  sps_convert: 80,
+  expired_account_notification: 81,
+  changed_recovery_account: 82,
+  transfer_to_vesting_completed: 83,
+  pow_reward: 84,
+  vesting_shares_split: 85,
+  account_created: 86,
+  system_warning: 87,
+  limit_order_cancelled: 88,
+  producer_missed: 89,
+  proposal_fee: 90,
+  escrow_approved: 91,
+  escrow_rejected: 92,
+  proxy_cleared: 93,
+  declined_voting_rights: 94
 }
 
 /**
@@ -196,12 +190,22 @@ export const buildWitnessSetProperties = (
   owner: string,
   props: WitnessProps
 ): ['witness_set_properties', { extensions: never[]; owner: string; props: any }] => {
+  if (!owner) {
+    throw new Error('Owner account name is required')
+  }
+  if (!props || typeof props !== 'object') {
+    throw new Error('Witness props object is required')
+  }
   const data = {
     extensions: [],
     owner,
     props: <any>[]
   }
   for (const key of Object.keys(props)) {
+    const val = (props as any)[key]
+    if (val === undefined || (val === null && key !== 'new_signing_key')) {
+      continue
+    }
     let type
     switch (key) {
       case 'key':
@@ -228,9 +232,9 @@ export const buildWitnessSetProperties = (
       default:
         throw new Error(`Unknown witness prop: ${key}`)
     }
-    data.props.push([key, serialize(type, props[key])])
+    data.props.push([key, serialize(type, val)])
   }
-  data.props.sort((a: any, b: any) => a[0].localeCompare(b[0]))
+  data.props.sort((a: any, b: any) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
   return ['witness_set_properties', data]
 }
 
@@ -285,7 +289,7 @@ export const commentOptions = (
 
   if (options.beneficiaries && options.beneficiaries.length > 0) {
     const sortedBeneficiaries: Beneficiary[] = [...options.beneficiaries].sort((a, b) =>
-      a.account.localeCompare(b.account)
+      a.account < b.account ? -1 : a.account > b.account ? 1 : 0
     )
     extensions.push([0, { beneficiaries: sortedBeneficiaries }])
   }
@@ -365,6 +369,7 @@ export const getRequiredRole = (operationName: OperationName): KeyRole => {
   switch (operationName) {
     case 'vote':
     case 'comment':
+    case 'comment_options':
     case 'delete_comment':
     case 'custom_json':
     case 'claim_reward_balance':
@@ -378,6 +383,7 @@ export const getRequiredRole = (operationName: OperationName): KeyRole => {
     case 'set_reset_account':
       return 'owner'
 
+    case 'account_update2':
     default:
       return 'active'
   }

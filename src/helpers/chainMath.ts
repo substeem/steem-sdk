@@ -90,10 +90,16 @@ const NAI_SYMBOLS: Record<string, string> = {
 
 /** Parses `"1.000 STEEM"` or `{ amount: "1000", precision: 3, nai: "@@000000021" }` */
 export const parseAsset = (asset: AssetInput): { amount: number; symbol: string } => {
-  const parsed =
-    typeof asset === 'string'
-      ? { amount: Number(asset.split(' ')[0]), symbol: asset.split(' ')[1] }
-      : { amount: Number(asset.amount) / 10 ** asset.precision, symbol: NAI_SYMBOLS[asset.nai] }
+  let parsed: { amount: number; symbol: string }
+  if (typeof asset === 'string') {
+    const parts = asset.trim().split(/\s+/)
+    parsed = { amount: Number(parts[0]), symbol: parts[1] }
+  } else {
+    parsed = {
+      amount: Number(asset.amount) / 10 ** asset.precision,
+      symbol: NAI_SYMBOLS[asset.nai]
+    }
+  }
   if (!Number.isFinite(parsed.amount) || !parsed.symbol) {
     throw new Error(`Invalid asset: ${JSON.stringify(asset)}`)
   }
@@ -190,12 +196,17 @@ export const getRCMana = async (account: RCAccountInput, now = Date.now()): Prom
 
 /**
  * rshares a vote adds to a post. `weight` is -10000 to 10000 (-100% to 100%).
+ * Optional `currentMana` allows computing rshares for current voting mana instead of maximum mana.
  */
-export const getVoteRShares = async (account: AccountInput, weight = 10000): Promise<number> => {
+export const getVoteRShares = async (
+  account: AccountInput,
+  weight = 10000,
+  currentMana?: number
+): Promise<number> => {
+  const acc = await fetchAccount(account)
+  const mana = currentMana !== undefined ? currentMana : maxVotingMana(acc)
   const usedMana = Math.ceil(
-    (maxVotingMana(await fetchAccount(account)) * Math.abs(weight) * 86400) /
-      10000 /
-      (VOTE_POWER_RESERVE_RATE * MANA_REGEN_SECONDS)
+    (mana * Math.abs(weight) * 86400) / 10000 / (VOTE_POWER_RESERVE_RATE * MANA_REGEN_SECONDS)
   )
   return Math.sign(weight) * Math.max(0, usedMana - VOTE_DUST_THRESHOLD)
 }

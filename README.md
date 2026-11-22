@@ -84,7 +84,8 @@ import { utils, authority, PrivateKey } from '@substeem/steem-sdk'
 
 // Sign & verify messages (Steem Keychain requestSignBuffer compatible)
 const priv = PrivateKey.from('5J...')
-const sig = utils.signMessage('Login at ' + Date.now(), priv)
+const msg = 'Login at ' + Date.now()
+const sig = utils.signMessage(msg, priv)
 const isValid = await utils.verifyMessage(msg, sig, 'substeem.app', 'posting')
 
 // Build comment_options with automatic alphabetical beneficiary sorting
@@ -94,6 +95,42 @@ const [, commentOp] = utils.commentOptions('author', 'permlink', {
     { account: 'alice', weight: 500 }
   ]
 })
+
+// Grant posting authority with automatic consensus sorting
+// const [, grantOp] = authority.grantAccountAuthority(accountObj, 'posting', 'substeem.app')
+```
+
+### 5. High-Level Client & Instance-Scoped RPC
+```typescript
+import { Client } from '@substeem/steem-sdk'
+
+// Isolated node pool and timeout settings without mutating global config
+const client = new Client(['https://api.steemit.com'], {
+  timeout: 5000,
+  retry: 3
+})
+
+// Database API queries
+const accounts = await client.database.getAccounts(['steemit'])
+const props = await client.database.getDynamicGlobalProperties()
+
+// Sign and broadcast operations
+// await client.broadcast.sendOperations([op], key)
+```
+
+### 6. Real-time Block & Filtered Operation Streaming
+```typescript
+import { streamBlocks, streamOperations, type TransferOperation } from '@substeem/steem-sdk'
+
+// Stream irreversible blocks
+for await (const block of streamBlocks()) {
+  console.log('Block:', block.block_num, 'Transactions:', block.transactions.length)
+}
+
+// Type-safe filtered operation stream
+for await (const { block, trx_id, op } of streamOperations<['transfer', TransferOperation]>('transfer')) {
+  console.log(`Transfer: ${op[1].from} -> ${op[1].to} (${op[1].amount}) in block ${block}`)
+}
 ```
 
 ---

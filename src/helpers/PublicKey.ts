@@ -5,8 +5,6 @@ import { config } from '../config.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { Signature } from './Signature.js'
 
-const DEFAULT_ADDRESS_PREFIX = config.address_prefix
-
 export class PublicKey {
   key: Uint8Array
   prefix: string
@@ -27,7 +25,7 @@ export class PublicKey {
       throw new Error('Invalid public key: point is not on secp256k1 curve')
     }
     this.key = key
-    this.prefix = prefix ?? DEFAULT_ADDRESS_PREFIX
+    this.prefix = prefix ?? config.address_prefix
   }
 
   /**
@@ -106,14 +104,19 @@ const decodePublic = (encodedKey: string) => {
   if (typeof encodedKey !== 'string') {
     throw new Error('Public key must be a string')
   }
-  const prefix = encodedKey.slice(0, 3)
-  const base58Key = encodedKey.slice(3)
-  const buffer = decodeBase58(base58Key)
-  if (buffer.length < 5) {
+  // A compressed public key is 33 bytes + 4 bytes ripemd160 checksum = 37 bytes.
+  // In Base58 encoding, 37 bytes starting with 0x02 or 0x03 is always exactly 50 characters.
+  if (encodedKey.length < 51) {
     throw new Error('Public key data too short')
   }
-  const key = buffer.subarray(0, buffer.length - 4)
-  const checksum = buffer.subarray(buffer.length - 4)
+  const prefix = encodedKey.slice(0, -50)
+  const base58Key = encodedKey.slice(-50)
+  const buffer = decodeBase58(base58Key)
+  if (buffer.length !== 37) {
+    throw new Error(`Invalid public key length: expected 37 bytes, got ${buffer.length}`)
+  }
+  const key = buffer.subarray(0, 33)
+  const checksum = buffer.subarray(33)
   const checksumVerify = ripemd160(key).subarray(0, 4)
   if (!equalBytes(checksum, checksumVerify)) {
     throw new Error('Public key checksum mismatch')

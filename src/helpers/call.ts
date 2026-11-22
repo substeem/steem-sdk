@@ -249,15 +249,18 @@ export async function callREST<T = any>(
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(timeout) })
       status = response.status
-      if (status === 404) {
-        throw new Error(`HTTP 404 - Not Found: ${url}`)
-      }
-      if (status >= 500) {
-        throw new Error(`HTTP ${status} from ${url}`)
+      if (!response.ok) {
+        if (status === 404) {
+          throw new Error(`HTTP 404 - Not Found: ${url}`)
+        }
+        if (status === 429 || status >= 500) {
+          throw new Error(`HTTP ${status} from ${url}`)
+        }
+        throw new Error(`HTTP ${status} - Client Error: ${url}`)
       }
       return (await response.json()) as T
     } catch (e) {
-      if (status === 404 || tries >= retry) {
+      if ((status >= 400 && status < 500 && status !== 429) || tries >= retry) {
         throw e
       }
       changeRESTNode()
@@ -317,7 +320,7 @@ export const callWithQuorum = async <T = any>(
     allResults.push(...batchResults)
     // Check for consensus in successful results
     const consensusResult = findConsensus(allResults, quorum)
-    if (consensusResult) {
+    if (consensusResult !== undefined) {
       return consensusResult
     }
     // Prepare next batch
@@ -339,7 +342,7 @@ function findConsensus(results: any[], quorum: number) {
     resultGroups.get(key)!.push(result)
   }
   const consensusGroup = Array.from(resultGroups.values()).find((group) => group.length >= quorum)
-  return consensusGroup ? consensusGroup[0] : null
+  return consensusGroup ? consensusGroup[0] : undefined
 }
 
 const changeRPCNode = (newNodeIndex = rpcIndex + 1) => {
