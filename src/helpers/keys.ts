@@ -1,11 +1,23 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
 import { config } from '../config.js'
 import { Authority, Account, ExtendedAccount } from '../types.js'
 import { KeyRole, PrivateKey } from './PrivateKey.js'
 import { PublicKey } from './PublicKey.js'
 import { Signature } from './Signature.js'
 import { callRPC } from './call.js'
+import type { Client } from '../Client.js'
+import type { NodeHealthTracker } from './nodeHealth.js'
+
+export interface KeyLookupOptions {
+  client?: Client
+  addressPrefix?: string
+  nodes?: string[]
+  timeout?: number
+  retry?: number
+  nodeHealth?: NodeHealthTracker
+}
 
 const ROLES: KeyRole[] = ['owner', 'active', 'posting', 'memo']
 
@@ -51,12 +63,12 @@ export const isValidWif = (wif: string): boolean => {
 }
 
 /** True if `key` is a valid public key for this chain (checks prefix, checksum, and curve point) */
-export const isValidPublicKey = (key: string): boolean => {
+export const isValidPublicKey = (key: string, addressPrefix = config.address_prefix): boolean => {
   try {
     const publicKey = PublicKey.fromString(key)
     secp256k1.Point.fromBytes(publicKey.key)
     // Re-encoding recomputes the checksum, so a mismatch means a corrupted key
-    return key.startsWith(config.address_prefix) && publicKey.toString() === key
+    return key.startsWith(addressPrefix) && publicKey.toString() === key
   } catch {
     return false
   }
@@ -84,47 +96,62 @@ export const signMessage = (message: string, key: PrivateKey | string): string =
  * @param signature 130-character hex signature returned from signMessage or Keychain
  * @param accountOrKey PublicKey, public key string ('STM...'), account username, or Account object
  * @param role Authority role to check against when verifying an account ('posting' by default)
+ * @param options Optional isolated client or RPC/prefix settings
  * @returns Promise resolving to true if valid, false otherwise
  */
 export const verifyMessage = async (
   message: string,
   signature: string,
   accountOrKey: string | PublicKey | Account | ExtendedAccount,
-  role: KeyRole = 'posting'
+  role: KeyRole = 'posting',
+  options?: KeyLookupOptions
 ): Promise<boolean> => {
   try {
+    const prefix = options?.addressPrefix ?? options?.client?.addressPrefix ?? config.address_prefix
     const hash = sha256(new TextEncoder().encode(message))
     const sig = Signature.from(signature)
-    const recoveredKey = sig.getPublicKey(hash).toString()
+    const recoveredKeyHex = bytesToHex(sig.getPublicKey(hash).key)
 
     if (accountOrKey instanceof PublicKey) {
-      return recoveredKey === accountOrKey.toString()
+      return recoveredKeyHex === bytesToHex(accountOrKey.key)
     }
 
     if (typeof accountOrKey === 'string') {
-      if (accountOrKey.startsWith(config.address_prefix)) {
-        return recoveredKey === accountOrKey
+      if (accountOrKey.startsWith(prefix) && accountOrKey.length >= prefix.length + 50) {
+        return recoveredKeyHex === bytesToHex(PublicKey.fromString(accountOrKey).key)
       }
-      const accounts = await callRPC<ExtendedAccount[]>('condenser_api.get_accounts', [
-        [accountOrKey]
-      ])
+      const accounts = options?.client
+        ? await options.client.database.getAccounts([accountOrKey])
+        : await callRPC<ExtendedAccount[]>(
+            'condenser_api.get_accounts',
+            [[accountOrKey]],
+            options?.timeout,
+            options?.retry,
+            options?.nodes,
+            options?.nodeHealth
+          )
       if (!accounts || accounts.length === 0) return false
       accountOrKey = accounts[0]
     }
 
     const account = accountOrKey as Account | ExtendedAccount
+    const keyMatches = (k: string | PublicKey): boolean => {
+      try {
+        const pub = typeof k === 'string' ? PublicKey.fromString(k) : k
+        return bytesToHex(pub.key) === recoveredKeyHex
+      } catch {
+        return false
+      }
+    }
+
     if (role === 'memo') {
-      const memo = String(account.memo_key)
-      return memo === recoveredKey
+      return Boolean(account.memo_key && keyMatches(account.memo_key))
     }
 
     const authority = account[role]
     if (!authority || !authority.key_auths) return false
 
-    return authority.key_auths.some(([authKey]) => {
-      const authStr = typeof authKey === 'string' ? authKey : authKey.toString()
-      return authStr === recoveredKey
-    })
+    return authority.key_auths.some(([authKey]) => keyMatches(authKey))
   } catch {
     return false
   }
@@ -135,23 +162,30 @@ export const verifyMessage = async (
  *
  * @param accountOrName Account object or Steem username
  * @param key PrivateKey, PublicKey, or key string
+ * @param options Optional isolated client or RPC/prefix settings
  * @returns Key role name or null if key does not belong to the account
  */
 export const getKeyRole = async (
   accountOrName: string | Account | ExtendedAccount,
-  key: string | PublicKey | PrivateKey
+  key: string | PublicKey | PrivateKey,
+  options?: KeyLookupOptions
 ): Promise<KeyRole | null> => {
-  let pubKeyStr: string
+  const prefix = options?.addressPrefix ?? options?.client?.addressPrefix ?? config.address_prefix
+  let targetHex: string
   if (key instanceof PrivateKey) {
-    pubKeyStr = key.createPublic().toString()
+    targetHex = bytesToHex(key.createPublic(prefix).key)
   } else if (key instanceof PublicKey) {
-    pubKeyStr = key.toString()
+    targetHex = bytesToHex(key.key)
   } else if (typeof key === 'string') {
     try {
-      if (key.startsWith(config.address_prefix) || key.length >= 50) {
-        pubKeyStr = PublicKey.fromString(key).toString()
+      if (key.startsWith(prefix) || key.length >= 50) {
+        try {
+          targetHex = bytesToHex(PublicKey.fromString(key).key)
+        } catch {
+          targetHex = bytesToHex(PrivateKey.fromString(key).createPublic(prefix).key)
+        }
       } else {
-        pubKeyStr = PrivateKey.fromString(key).createPublic().toString()
+        targetHex = bytesToHex(PrivateKey.fromString(key).createPublic(prefix).key)
       }
     } catch {
       return null
@@ -162,27 +196,39 @@ export const getKeyRole = async (
 
   let account: Account | ExtendedAccount
   if (typeof accountOrName === 'string') {
-    const accounts = await callRPC<ExtendedAccount[]>('condenser_api.get_accounts', [
-      [accountOrName]
-    ])
+    const accounts = options?.client
+      ? await options.client.database.getAccounts([accountOrName])
+      : await callRPC<ExtendedAccount[]>(
+          'condenser_api.get_accounts',
+          [[accountOrName]],
+          options?.timeout,
+          options?.retry,
+          options?.nodes,
+          options?.nodeHealth
+        )
     if (!accounts || accounts.length === 0) return null
     account = accounts[0]
   } else {
     account = accountOrName
   }
 
-  if (account.memo_key) {
-    const memoStr = String(account.memo_key)
-    if (memoStr === pubKeyStr) return 'memo'
+  const keyMatches = (k: string | PublicKey): boolean => {
+    try {
+      const pub = typeof k === 'string' ? PublicKey.fromString(k) : k
+      return bytesToHex(pub.key) === targetHex
+    } catch {
+      return false
+    }
+  }
+
+  if (account.memo_key && keyMatches(account.memo_key)) {
+    return 'memo'
   }
 
   const checkRole = (role: 'posting' | 'active' | 'owner'): boolean => {
     const auth = account[role]
     if (!auth || !auth.key_auths) return false
-    return auth.key_auths.some(([k]) => {
-      const kStr = typeof k === 'string' ? k : k.toString()
-      return kStr === pubKeyStr
-    })
+    return auth.key_auths.some(([k]) => keyMatches(k))
   }
 
   if (checkRole('posting')) return 'posting'

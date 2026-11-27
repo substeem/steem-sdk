@@ -7,12 +7,25 @@ import { callRPC } from './call.js'
 import type {
   CommentOptionsOperation,
   WitnessSetPropertiesOperation,
+  WitnessProps,
   Beneficiary,
   Account,
   ExtendedAccount,
   OperationName
 } from '../types.js'
 import type { KeyRole } from './PrivateKey.js'
+import type { Client } from '../Client.js'
+import type { NodeHealthTracker } from './nodeHealth.js'
+
+export type { WitnessProps } from '../types.js'
+
+export interface RPCContextOptions {
+  client?: Client
+  nodes?: string[]
+  timeout?: number
+  retry?: number
+  nodeHealth?: NodeHealthTracker
+}
 
 export * from './chainMath.js'
 export * from './keys.js'
@@ -27,18 +40,6 @@ export const equalBytes = (a: Uint8Array, b: Uint8Array): boolean => {
     diff |= a[i] ^ b[i]
   }
   return diff === 0
-}
-
-export interface WitnessProps {
-  account_creation_fee?: string
-  account_subsidy_budget?: number
-  account_subsidy_decay?: number
-  key: PublicKey | string
-  maximum_block_size?: number
-  new_signing_key?: PublicKey | string | null
-  sbd_exchange_rate?: { base: string; quote: string }
-  sbd_interest_rate?: number
-  url?: string
 }
 
 /** Return null for a valid username */
@@ -125,47 +126,26 @@ export const operations = {
   create_proposal: 44,
   update_proposal_votes: 45,
   remove_proposal: 46,
-  update_proposal: 47,
-  // virtual ops
-  fill_convert_request: 56,
-  author_reward: 57,
-  curation_reward: 58,
-  comment_reward: 59,
-  liquidity_reward: 60,
-  interest: 61,
-  fill_vesting_withdraw: 62,
-  fill_order: 63,
-  shutdown_witness: 64,
-  fill_transfer_from_savings: 65,
-  hardfork: 66,
-  comment_payout_update: 67,
-  return_vesting_delegation: 68,
-  comment_benefactor_reward: 69,
-  producer_reward: 70,
-  clear_null_account_balance: 71,
-  proposal_pay: 72,
-  sps_fund: 73,
-  hardfork_steem: 74,
-  hardfork_steem_restore: 75,
-  delayed_voting: 76,
-  consolidate_treasury_balance: 77,
-  effective_comment_vote: 78,
-  ineffective_delete_comment: 79,
-  sps_convert: 80,
-  expired_account_notification: 81,
-  changed_recovery_account: 82,
-  transfer_to_vesting_completed: 83,
-  pow_reward: 84,
-  vesting_shares_split: 85,
-  account_created: 86,
-  system_warning: 87,
-  limit_order_cancelled: 88,
-  producer_missed: 89,
-  proposal_fee: 90,
-  escrow_approved: 91,
-  escrow_rejected: 92,
-  proxy_cleared: 93,
-  declined_voting_rights: 94
+  // virtual ops (STEEM_ENABLE_SMT is disabled on Steem mainnet v0.23.0)
+  fill_convert_request: 47,
+  author_reward: 48,
+  curation_reward: 49,
+  comment_reward: 50,
+  liquidity_reward: 51,
+  interest: 52,
+  fill_vesting_withdraw: 53,
+  fill_order: 54,
+  shutdown_witness: 55,
+  fill_transfer_from_savings: 56,
+  hardfork: 57,
+  comment_payout_update: 58,
+  return_vesting_delegation: 59,
+  comment_benefactor_reward: 60,
+  producer_reward: 61,
+  clear_null_account_balance: 62,
+  proposal_pay: 63,
+  sps_fund: 64,
+  hardfork23: 65
 }
 
 /**
@@ -313,12 +293,25 @@ export const commentOptions = (
  * Returns false immediately if username fails validation without making an RPC call.
  *
  * @param username Account name to verify
+ * @param options Optional isolated client or RPC settings
  * @returns Promise resolving to true if account exists, false otherwise
  */
-export const accountExists = async (username: string): Promise<boolean> => {
+export const accountExists = async (
+  username: string,
+  options?: RPCContextOptions
+): Promise<boolean> => {
   if (!username || validateUsername(username) !== null) return false
   try {
-    const accounts = await callRPC<any[]>('condenser_api.get_accounts', [[username]])
+    const accounts = options?.client
+      ? await options.client.database.getAccounts([username])
+      : await callRPC<any[]>(
+          'condenser_api.get_accounts',
+          [[username]],
+          options?.timeout,
+          options?.retry,
+          options?.nodes,
+          options?.nodeHealth
+        )
     return Array.isArray(accounts) && accounts.length > 0
   } catch {
     return false
@@ -330,14 +323,25 @@ export const accountExists = async (username: string): Promise<boolean> => {
  * Safely parses `posting_json_metadata` or `json_metadata` and extracts the profile object.
  *
  * @param accountOrName Account object or Steem username
+ * @param options Optional isolated client or RPC settings
  * @returns Profile dictionary or empty object if none found
  */
 export const getProfile = async (
-  accountOrName: string | Account | ExtendedAccount
+  accountOrName: string | Account | ExtendedAccount,
+  options?: RPCContextOptions
 ): Promise<Record<string, any>> => {
   let account: any
   if (typeof accountOrName === 'string') {
-    const accounts = await callRPC<any[]>('condenser_api.get_accounts', [[accountOrName]])
+    const accounts = options?.client
+      ? await options.client.database.getAccounts([accountOrName])
+      : await callRPC<any[]>(
+          'condenser_api.get_accounts',
+          [[accountOrName]],
+          options?.timeout,
+          options?.retry,
+          options?.nodes,
+          options?.nodeHealth
+        )
     if (!accounts || accounts.length === 0) return {}
     account = accounts[0]
   } else {
@@ -362,29 +366,66 @@ export const getProfile = async (
 
 /**
  * Returns the required signing role ('posting', 'active', or 'owner') for a given operation name.
+ * Optionally inspects the operation payload for context-dependent operations such as
+ * `account_update`, `account_update2`, `custom_json`, and `set_reset_account`.
  *
  * @param operationName The operation name (e.g., 'vote', 'transfer', 'account_update')
+ * @param payload Optional operation payload to refine context-dependent authority requirements
  * @returns Required KeyRole
  */
-export const getRequiredRole = (operationName: OperationName): KeyRole => {
+export const getRequiredRole = (
+  operationName: OperationName,
+  payload?: Record<string, any>
+): KeyRole => {
   switch (operationName) {
     case 'vote':
     case 'comment':
     case 'comment_options':
     case 'delete_comment':
-    case 'custom_json':
     case 'claim_reward_balance':
       return 'posting'
 
-    case 'account_update':
-    case 'account_create':
+    case 'custom_json':
+      if (payload && Array.isArray(payload.required_auths) && payload.required_auths.length > 0) {
+        return 'active'
+      }
+      return 'posting'
+
+    case 'decline_voting_rights':
     case 'change_recovery_account':
     case 'recover_account':
-    case 'reset_account':
-    case 'set_reset_account':
+      return 'owner'
+
+    case 'account_update':
+      if (payload && !payload.owner) {
+        return 'active'
+      }
       return 'owner'
 
     case 'account_update2':
+      if (payload) {
+        if (payload.owner) return 'owner'
+        if (
+          payload.active ||
+          payload.posting ||
+          payload.memo_key ||
+          (typeof payload.json_metadata === 'string' && payload.json_metadata.length > 0)
+        ) {
+          return 'active'
+        }
+        return 'posting'
+      }
+      return 'active'
+
+    case 'set_reset_account':
+      if (payload && !payload.current_reset_account) {
+        return 'posting'
+      }
+      return 'owner'
+
+    case 'account_create':
+    case 'account_create_with_delegation':
+    case 'reset_account':
     default:
       return 'active'
   }

@@ -110,6 +110,9 @@ export const decodePublic = (encodedKey: string) => {
     throw new Error('Public key data too short')
   }
   const prefix = encodedKey.slice(0, -50)
+  if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(prefix)) {
+    throw new Error(`Invalid public key prefix: '${prefix}'`)
+  }
   const base58Key = encodedKey.slice(-50)
   const buffer = decodeBase58(base58Key)
   if (buffer.length !== 37) {

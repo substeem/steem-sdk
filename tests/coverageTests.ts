@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import {
   Transaction,
+  Asset,
   chainTime,
   authority,
   PrivateKey,
@@ -37,7 +38,7 @@ import {
   type TransactionType
 } from '../src/index.js'
 
-// Test data
+import { ByteBuffer } from '../src/helpers/ByteBuffer.js'
 const testPrivateKey = '5JdeC9P7Pbd1uGdFVEsJ41EkEnADbbHGq6p1BwFxm6txNBsQnsw'
 const testPublicKey = 'STM8m5UgaFAAYQRuaNejYdS8FVLVp9Ss3K1qAVk5de6F8s3HnVbvA'
 const testUsername = 'testuser'
@@ -1298,6 +1299,135 @@ export const coverageTests = async () => {
     }
 
     return received.length === 2 && processedBlocks.length === 2
+  })
+
+  await runTest('DateSerializer handles Date objects and timezone offsets', async () => {
+    const tx1 = createTransaction([
+      [
+        'limit_order_cancel',
+        { owner: 'alice', orderid: 1 }
+      ]
+    ])
+    const d = new Date('2026-11-22T12:00:00Z')
+    tx1.transaction!.operations = [
+      [
+        'limit_order_create',
+        {
+          owner: 'alice',
+          orderid: 1,
+          amount_to_sell: '1.000 STEEM',
+          min_to_receive: '1.000 SBD',
+          fill_or_kill: false,
+          expiration: d
+        }
+      ]
+    ]
+    const digestFromDate = tx1.digest().txId
+
+    tx1.transaction!.operations = [
+      [
+        'limit_order_create',
+        {
+          owner: 'alice',
+          orderid: 1,
+          amount_to_sell: '1.000 STEEM',
+          min_to_receive: '1.000 SBD',
+          fill_or_kill: false,
+          expiration: '2026-11-22T12:00:00+00:00'
+        }
+      ]
+    ]
+    const digestFromOffset = tx1.digest().txId
+
+    return digestFromDate === digestFromOffset && chainTime(d) === chainTime('2026-11-22T12:00:00+00:00')
+  })
+
+  await runTest('getRequiredRole enforces exact Steem consensus roles and payload inspection', () => {
+    return (
+      utils.getRequiredRole('decline_voting_rights') === 'owner' &&
+      utils.getRequiredRole('account_create') === 'active' &&
+      utils.getRequiredRole('reset_account') === 'active' &&
+      utils.getRequiredRole('account_update', { account: 'alice', json_metadata: '{}' }) === 'active' &&
+      utils.getRequiredRole('account_update2', {
+        account: 'alice',
+        json_metadata: '',
+        posting_json_metadata: '{}',
+        extensions: []
+      }) === 'posting' &&
+      utils.getRequiredRole('custom_json', { required_auths: ['alice'], required_posting_auths: [] }) === 'active' &&
+      utils.operations.fill_convert_request === 47 &&
+      utils.operations.hardfork23 === 65
+    )
+  })
+
+  await runTest('Asset & ByteBuffer enforce strict validation and bounds', () => {
+    let trailingRejected = false
+    try {
+      Asset.fromString('1.000abc STEEM')
+    } catch {
+      trailingRejected = true
+    }
+
+    let invalidSymbolRejected = false
+    try {
+      Asset.from(1, 'HIVE')
+    } catch {
+      invalidSymbolRejected = true
+    }
+
+    const fromNai = Asset.from({ amount: '1500', precision: 3, nai: '@@000000021' })
+    const naiOk = fromNai.toString() === '1.500 STEEM'
+
+    const bb = new ByteBuffer(8, true)
+    bb.writeVString('hi')
+    bb.flip()
+    let vstringBoundsRejected = false
+    try {
+      bb.readUTF8String(100)
+    } catch {
+      vstringBoundsRejected = true
+    }
+
+    return trailingRejected && invalidSymbolRejected && naiOk && vstringBoundsRejected
+  })
+
+  await runTest('Transaction invalidates stale txId on addOperation and Client propagates nodeHealth', async () => {
+    const tx = createTransaction([
+      ['vote', { voter: 'alice', author: 'bob', permlink: 'p1', weight: 100 }]
+    ])
+    const initialTxId = tx.digest().txId
+    await tx.addOperation('vote', { voter: 'alice', author: 'bob', permlink: 'p2', weight: 100 })
+    const updatedTxId = tx.digest().txId
+
+    const client = new Client('https://api.steemit.com', { addressPrefix: 'TST' })
+    const clientTx = client.createTransaction()
+    return (
+      initialTxId !== updatedTxId &&
+      clientTx.nodeHealth === client.nodeHealth &&
+      clientTx.addressPrefix === 'TST'
+    )
+  })
+
+  await runTest('RC live account creation cost uses Steem curve and Memo/PublicKey validate inputs', async () => {
+    const cost = await getAccountCreationCostRC()
+    // On Steem mainnet, live claim_account RC cost is > 100 billion RC (vs old broken 3.5B fallback)
+    const costOk = cost > 100_000_000_000
+
+    let badPrefixRejected = false
+    try {
+      PublicKey.fromString('123' + testPublicKey.slice(3))
+    } catch {
+      badPrefixRejected = true
+    }
+
+    let nonStringMemoRejected = false
+    try {
+      Memo.encode(testPrivateKey, testPublicKey, 123 as any)
+    } catch (e) {
+      nonStringMemoRejected = e instanceof SteemValidationError
+    }
+
+    return costOk && badPrefixRejected && nonStringMemoRejected
   })
 
   console.log(`\nCoverage tests completed: ${passedTests}/${totalTests} passed`)

@@ -367,15 +367,6 @@ export interface CreateProposalOperation {
   extensions: []
 }
 
-export interface UpdateProposalOperation {
-  proposal_id: number
-  creator: string
-  daily_pay: Asset | string
-  subject: string
-  permlink: string
-  extensions: Array<Array<{ end_date: string | Date }>>
-}
-
 export interface UpdateProposalVotesOperation {
   voter: string
   proposal_ids: number[]
@@ -431,7 +422,6 @@ export interface OperationPayloadMap {
   request_account_recovery: RequestAccountRecoveryOperation
   change_recovery_account: ChangeRecoveryAccountOperation
   create_proposal: CreateProposalOperation
-  update_proposal: UpdateProposalOperation
   update_proposal_votes: UpdateProposalVotesOperation
   remove_proposal: RemoveProposalOperation
 }
@@ -462,27 +452,7 @@ export type VirtualOperationName =
   | 'clear_null_account_balance'
   | 'proposal_pay'
   | 'sps_fund'
-  | 'hardfork_steem'
-  | 'hardfork_steem_restore'
-  | 'delayed_voting'
-  | 'consolidate_treasury_balance'
-  | 'effective_comment_vote'
-  | 'ineffective_delete_comment'
-  | 'sps_convert'
-  | 'expired_account_notification'
-  | 'changed_recovery_account'
-  | 'transfer_to_vesting_completed'
-  | 'pow_reward'
-  | 'vesting_shares_split'
-  | 'account_created'
-  | 'system_warning'
-  | 'limit_order_cancelled'
-  | 'producer_missed'
-  | 'proposal_fee'
-  | 'escrow_approved'
-  | 'escrow_rejected'
-  | 'proxy_cleared'
-  | 'declined_voting_rights'
+  | 'hardfork23'
 
 /** Created by the chain itself, never broadcast. Bodies are untyped. */
 export type VirtualOperation = [VirtualOperationName, Record<string, unknown>]

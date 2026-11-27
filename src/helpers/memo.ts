@@ -6,6 +6,15 @@ import * as Aes from './aes.js'
 import { PublicKey } from './PublicKey.js'
 import { Deserializer } from './deserializer.js'
 import { cachedRPC } from './cachedRPC.js'
+import { equalBytes } from './utils.js'
+import { SteemValidationError } from '../errors.js'
+import type { Client } from '../Client.js'
+
+export type MemoEncodeOptions = {
+  client?: Client
+  keyRole?: 'memo' | 'posting' | 'active'
+  addressPrefix?: string
+}
 
 export type Memo = {
   /**
@@ -15,7 +24,8 @@ export type Memo = {
     privateKey: string | PrivateKey,
     publicKey: string | PublicKey,
     memo: string,
-    testNonce?: any
+    testNonce?: any,
+    addressPrefix?: string
   ): string
 
   /**
@@ -26,7 +36,12 @@ export type Memo = {
   /**
    * Encrypts a memo for an account, looking up its memo key
    */
-  encodeForAccount(privateKey: string | PrivateKey, account: string, memo: string): Promise<string>
+  encodeForAccount(
+    privateKey: string | PrivateKey,
+    account: string,
+    memo: string,
+    options?: MemoEncodeOptions
+  ): Promise<string>
 }
 
 /**
@@ -37,6 +52,7 @@ export type Memo = {
  * @param publicKey - Recipient's public memo key (string or PublicKey instance)
  * @param memo - Message to encrypt (must start with '#' for encryption)
  * @param testNonce - Optional nonce for testing (advanced usage)
+ * @param addressPrefix - Optional chain address prefix (defaults to client or config prefix)
  * @returns Encrypted memo string prefixed with '#'
  * @throws Error if encryption is not supported in current environment
  */
@@ -44,8 +60,12 @@ const encode = (
   privateKey: string | PrivateKey,
   publicKey: string | PublicKey,
   memo: string,
-  testNonce?: any
+  testNonce?: any,
+  addressPrefix?: string
 ): string => {
+  if (typeof memo !== 'string') {
+    throw new SteemValidationError('Memo must be a string', { field: 'memo', value: memo })
+  }
   if (!memo.startsWith('#')) {
     return memo
   }
@@ -61,7 +81,7 @@ const encode = (
   Serializer.Memo(mbuf2, {
     check: checksum,
     encrypted: message,
-    from: privateKey.createPublic(),
+    from: privateKey.createPublic(addressPrefix),
     nonce,
     to: publicKey
   })
@@ -80,20 +100,24 @@ const encode = (
  * @throws Error if decryption fails or encryption not supported in current environment
  */
 const decode = (privateKey: string | PrivateKey, memo: string): string => {
+  if (typeof memo !== 'string') {
+    throw new SteemValidationError('Memo must be a string', { field: 'memo', value: memo })
+  }
   if (!memo.startsWith('#')) {
     return memo
   }
   memo = memo.substring(1)
   checkEncryption()
   privateKey = toPrivateObj(privateKey)
-  let memoBuffer = Deserializer.Memo(decodeBase58(memo))
-  const { from, to, nonce, check, encrypted } = memoBuffer
-  const pubkey = privateKey.createPublic().toString()
-  const otherpub =
-    pubkey === new PublicKey(from.key).toString() ? new PublicKey(to.key) : new PublicKey(from.key)
-  memoBuffer = Aes.decrypt(privateKey, otherpub, nonce, encrypted, check)
+  const decodedMemo = Deserializer.Memo(decodeBase58(memo))
+  const { from, to, nonce, check, encrypted } = decodedMemo
+  const pubkey = privateKey.createPublic()
+  const otherpub = equalBytes(pubkey.key, from.key)
+    ? new PublicKey(to.key, to.prefix)
+    : new PublicKey(from.key, from.prefix)
+  const decryptedBytes = Aes.decrypt(privateKey, otherpub, nonce, encrypted, check)
   const mbuf = new ByteBuffer(ByteBuffer.DEFAULT_CAPACITY, ByteBuffer.LITTLE_ENDIAN)
-  mbuf.append(memoBuffer)
+  mbuf.append(decryptedBytes)
   mbuf.flip()
   return '#' + mbuf.readVString()
 }
@@ -136,14 +160,32 @@ const toPublicObj = (o: string | PublicKey): PublicKey => {
 const encodeForAccount = async (
   privateKey: string | PrivateKey,
   account: string,
-  memo: string
+  memo: string,
+  options?: MemoEncodeOptions
 ): Promise<string> => {
+  if (typeof memo !== 'string') {
+    throw new SteemValidationError('Memo must be a string', { field: 'memo', value: memo })
+  }
   if (!memo.startsWith('#')) {
     return memo
   }
-  const [found] = await cachedRPC('condenser_api.get_accounts', [[account]])
+  const client = options?.client
+  const [found] = client
+    ? await client.database.getAccounts([account])
+    : await cachedRPC('condenser_api.get_accounts', [[account]])
   if (!found) throw new Error(`Account not found: ${account}`)
-  return encode(privateKey, found.memo_key, memo)
+  const role = options?.keyRole ?? 'memo'
+  const targetKey =
+    role === 'memo'
+      ? found.memo_key
+      : role === 'posting'
+        ? found.posting?.key_auths?.[0]?.[0]
+        : found.active?.key_auths?.[0]?.[0]
+  if (!targetKey) {
+    throw new Error(`No ${role} key found for account '${account}'`)
+  }
+  const prefix = options?.addressPrefix ?? client?.addressPrefix
+  return encode(privateKey, targetKey, memo, undefined, prefix)
 }
 
 /**

@@ -1,5 +1,6 @@
 import { AppliedOperation, Block, AnyOperation } from '../types.js'
 import { callRPC, callRPCBatch } from './call.js'
+import type { NodeHealthTracker } from './nodeHealth.js'
 
 /** Blocks fetched per request while catching up */
 const BATCH_SIZE = 20
@@ -13,6 +14,12 @@ export interface StreamOptions {
   to?: number
   /** Optional custom node URLs for RPC requests during streaming */
   nodes?: string[]
+  /** Request timeout in milliseconds */
+  timeout?: number
+  /** Number of RPC retries per batch */
+  retry?: number
+  /** Optional NodeHealthTracker for circuit-breaking */
+  nodeHealth?: NodeHealthTracker
   /** AbortSignal for graceful cancellation/shutdown */
   signal?: AbortSignal
   /** Checkpoint callback invoked after each block number is processed */
@@ -46,6 +53,15 @@ const abortableSleep = (ms: number, signal?: AbortSignal): Promise<void> => {
   })
 }
 
+const isFatalConfigError = (err: unknown): boolean => {
+  const msg = err instanceof Error ? err.message : ''
+  return (
+    msg.includes('must be a non-empty array') ||
+    msg.includes('Invalid node URL') ||
+    msg.includes('Node URL must be a non-empty string')
+  )
+}
+
 /**
  * Yields `[blockNum, data]` for each irreversible block in order, with no gaps or duplicates.
  * `fetchBatch` returns null for blocks the node does not have yet; those are fetched again.
@@ -58,6 +74,9 @@ async function* followChain<T>(
     from,
     to = Infinity,
     nodes,
+    timeout,
+    retry,
+    nodeHealth,
     signal,
     onBlockProcessed,
     retryInterval = 1000,
@@ -77,13 +96,15 @@ async function* followChain<T>(
         const res = await callRPC<{ last_irreversible_block_num: number }>(
           'condenser_api.get_dynamic_global_properties',
           [],
-          undefined,
-          undefined,
-          nodes
+          timeout,
+          retry,
+          nodes,
+          nodeHealth
         )
         errorAttempts = 0
         return res.last_irreversible_block_num
       } catch (err) {
+        if (isFatalConfigError(err)) throw err
         errorAttempts++
         const waitMs = getBackoff(errorAttempts)
         await abortableSleep(waitMs, signal)
@@ -115,7 +136,8 @@ async function* followChain<T>(
     try {
       results = await fetchBatch(Array.from({ length: count }, (_, i) => next + i))
       errorAttempts = 0
-    } catch {
+    } catch (err) {
+      if (isFatalConfigError(err)) throw err
       errorAttempts++
       await abortableSleep(getBackoff(errorAttempts), signal)
       continue
@@ -127,28 +149,21 @@ async function* followChain<T>(
         if (lastRetriedBlock === next) {
           retryCount++
           if (retryCount > 10) {
-            // After 10 consecutive retries on the same block, verify if block exists
+            // After 10 consecutive retries on the same block, probe single get_block with valid [next] params
             try {
               const check = await callRPC<Block | null>(
                 'condenser_api.get_block',
-                [[next]],
-                undefined,
-                undefined,
-                nodes
+                [next],
+                timeout,
+                retry,
+                nodes,
+                nodeHealth
               )
-              if (!check) {
-                await abortableSleep(POLL_INTERVAL, signal)
-                break
-              } else {
-                // Block exists on chain; advance to avoid permanent stall
-                const current = next++
+              if (check) {
                 retryCount = 0
-                if (onBlockProcessed) await onBlockProcessed(current)
-                break
               }
             } catch {
-              await abortableSleep(POLL_INTERVAL, signal)
-              break
+              // continue backing off and retrying without skipping block
             }
           }
         } else {
@@ -210,9 +225,10 @@ export async function* streamBlocks(options: StreamOptions = {}): AsyncGenerator
     callRPCBatch<Block | null>(
       'condenser_api.get_block',
       nums.map((num) => [num]),
-      undefined,
-      undefined,
-      options.nodes
+      options.timeout,
+      options.retry,
+      options.nodes,
+      options.nodeHealth
     )
   )
   for await (const [num, block] of blocks) {
@@ -270,15 +286,16 @@ export async function* streamOperations<T extends AnyOperation = AnyOperation>(
     }
   }
 
-  const { only_virtual = false, nodes, ...range } = opts
+  const { only_virtual = false, nodes, timeout, retry, nodeHealth, ...range } = opts
 
-  const blocks = followChain({ ...range, nodes }, async (nums) => {
+  const blocks = followChain({ ...range, nodes, timeout, retry, nodeHealth }, async (nums) => {
     const lists = await callRPCBatch<AppliedOperation[]>(
       'condenser_api.get_ops_in_block',
       nums.map((num) => [num, only_virtual]),
-      undefined,
-      undefined,
-      nodes
+      timeout,
+      retry,
+      nodes,
+      nodeHealth
     )
     // Return operations array; null/undefined means the node lacks the block yet
     return lists.map((ops) => (Array.isArray(ops) ? ops : null))

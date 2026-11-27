@@ -136,7 +136,9 @@ export class BroadcastAPI {
       chainId: this.client.chainId,
       nodes: this.client.nodes,
       timeout: this.client.timeout,
-      retry: this.client.retry
+      retry: this.client.retry,
+      nodeHealth: this.client.nodeHealth,
+      addressPrefix: this.client.addressPrefix
     })
     await tx.create(operations)
     const keys = Array.isArray(key) ? key : [key]
@@ -158,7 +160,9 @@ export class BroadcastAPI {
       chainId: this.client.chainId,
       nodes: this.client.nodes,
       timeout: this.client.timeout,
-      retry: this.client.retry
+      retry: this.client.retry,
+      nodeHealth: this.client.nodeHealth,
+      addressPrefix: this.client.addressPrefix
     })
     const keys = Array.isArray(key) ? key : [key]
     for (const k of keys) {
@@ -227,7 +231,13 @@ export class ClientMemoAPI {
     destinationPublicKey: string | PublicKey,
     memo: string
   ): string {
-    return memoHelpers.encode(privateKey, destinationPublicKey, memo)
+    return memoHelpers.encode(
+      privateKey,
+      destinationPublicKey,
+      memo,
+      undefined,
+      this.client.addressPrefix
+    )
   }
 
   decode(privateKey: string | PrivateKey, memo: string): string {
@@ -240,22 +250,11 @@ export class ClientMemoAPI {
     memo: string,
     keyRole: 'memo' | 'posting' | 'active' = 'memo'
   ): Promise<string> {
-    if (!memo.startsWith('#')) return memo
-    const [account] = await this.client.database.getAccounts([receiverUsername])
-    if (!account) {
-      throw new Error(`Account '${receiverUsername}' not found`)
-    }
-    const targetKey =
-      keyRole === 'memo'
-        ? account.memo_key
-        : keyRole === 'posting'
-          ? account.posting.key_auths[0]?.[0]
-          : account.active.key_auths[0]?.[0]
-
-    if (!targetKey) {
-      throw new Error(`No ${keyRole} key found for account '${receiverUsername}'`)
-    }
-    return this.encode(privateKey, targetKey, memo)
+    return memoHelpers.encodeForAccount(privateKey, receiverUsername, memo, {
+      client: this.client,
+      keyRole,
+      addressPrefix: this.client.addressPrefix
+    })
   }
 }
 
@@ -269,16 +268,19 @@ export class ClientUtilsAPI {
   async verifyMessage(
     message: string,
     signature: string,
-    accountOrPublicKey: string | PublicKey
+    accountOrPublicKey: string | PublicKey,
+    role: 'owner' | 'active' | 'posting' | 'memo' = 'posting'
   ): Promise<boolean> {
-    return utilsHelpers.verifyMessage(message, signature, accountOrPublicKey)
+    return utilsHelpers.verifyMessage(message, signature, accountOrPublicKey, role, {
+      client: this.client
+    })
   }
 
   async getKeyRole(
     account: string | Account,
-    key: string | PublicKey
+    key: string | PublicKey | PrivateKey
   ): Promise<'owner' | 'active' | 'posting' | 'memo' | null> {
-    return utilsHelpers.getKeyRole(account, key)
+    return utilsHelpers.getKeyRole(account, key, { client: this.client })
   }
 
   commentOptions(
@@ -297,11 +299,11 @@ export class ClientUtilsAPI {
   }
 
   async accountExists(username: string): Promise<boolean> {
-    return utilsHelpers.accountExists(username)
+    return utilsHelpers.accountExists(username, { client: this.client })
   }
 
   async getProfile(username: string): Promise<Record<string, any>> {
-    return utilsHelpers.getProfile(username)
+    return utilsHelpers.getProfile(username, { client: this.client })
   }
 }
 
@@ -447,7 +449,7 @@ export class Client {
     params: any[] | object = [],
     quorum = 2
   ): Promise<T> {
-    return callWithQuorum<T>(method, params, quorum, this.nodes)
+    return callWithQuorum<T>(method, params, quorum, this.nodes, this.timeout, this.nodeHealth)
   }
 
   /**
@@ -459,6 +461,8 @@ export class Client {
       nodes: this.nodes,
       timeout: this.timeout,
       retry: this.retry,
+      nodeHealth: this.nodeHealth,
+      addressPrefix: this.addressPrefix,
       ...options
     })
     if (operations && operations.length > 0) {
@@ -480,7 +484,13 @@ export class Client {
    * Streams irreversible blocks using this client's nodes.
    */
   streamBlocks(options: StreamOptions = {}): AsyncGenerator<Block> {
-    return streamBlocks({ nodes: this.nodes, ...options })
+    return streamBlocks({
+      nodes: this.nodes,
+      timeout: this.timeout,
+      retry: this.retry,
+      nodeHealth: this.nodeHealth,
+      ...options
+    })
   }
 
   /**
@@ -497,11 +507,17 @@ export class Client {
     filterOrOptions?: string | string[] | StreamOperationsOptions,
     maybeOptions?: StreamOperationsOptions
   ): AsyncGenerator<AppliedOperation<T>> {
+    const clientDefaults = {
+      nodes: this.nodes,
+      timeout: this.timeout,
+      retry: this.retry,
+      nodeHealth: this.nodeHealth
+    }
     if (typeof filterOrOptions === 'string' || Array.isArray(filterOrOptions)) {
-      return streamOperations<T>(filterOrOptions, { nodes: this.nodes, ...maybeOptions })
+      return streamOperations<T>(filterOrOptions, { ...clientDefaults, ...maybeOptions })
     }
     return streamOperations({
-      nodes: this.nodes,
+      ...clientDefaults,
       ...filterOrOptions
     }) as AsyncGenerator<AppliedOperation<T>>
   }
@@ -510,6 +526,12 @@ export class Client {
    * Streams block numbers using this client's nodes.
    */
   streamBlockNumbers(options: StreamOptions = {}): AsyncGenerator<number> {
-    return streamBlockNumbers({ nodes: this.nodes, ...options })
+    return streamBlockNumbers({
+      nodes: this.nodes,
+      timeout: this.timeout,
+      retry: this.retry,
+      nodeHealth: this.nodeHealth,
+      ...options
+    })
   }
 }

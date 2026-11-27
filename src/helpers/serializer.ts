@@ -52,8 +52,7 @@ const OPERATION_IDS = {
   account_update2: 43,
   create_proposal: 44,
   update_proposal_votes: 45,
-  remove_proposal: 46,
-  update_proposal: 47
+  remove_proposal: 46
 } as const
 
 type OperationId = (typeof OPERATION_IDS)[keyof typeof OPERATION_IDS]
@@ -124,9 +123,16 @@ const AssetSerializer = (buffer: ByteBuffer, data: string | Asset) => {
   }
 }
 
-const DateSerializer = (buffer: ByteBuffer, data: string) => {
-  const dateStr = data.endsWith('Z') ? data : data + 'Z'
-  const time = new Date(dateStr).getTime()
+const DateSerializer = (buffer: ByteBuffer, data: string | Date) => {
+  let time: number
+  if (data instanceof Date) {
+    time = data.getTime()
+  } else if (typeof data === 'string') {
+    const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(data)
+    time = new Date(hasTz ? data : data + 'Z').getTime()
+  } else {
+    throw new Error(`Invalid date value: ${String(data)}`)
+  }
   if (isNaN(time)) {
     throw new Error(`Invalid date string: ${data}`)
   }
@@ -666,20 +672,6 @@ OperationSerializers.remove_proposal = OperationDataSerializer(OPERATION_IDS.rem
   ['proposal_owner', StringSerializer],
   ['proposal_ids', ArraySerializer(Int64Serializer)],
   ['extensions', ArraySerializer(VoidSerializer)]
-])
-
-const ProposalUpdateSerializer = ObjectSerializer([['end_date', DateSerializer]])
-
-OperationSerializers.update_proposal = OperationDataSerializer(OPERATION_IDS.update_proposal, [
-  ['proposal_id', UInt64Serializer],
-  ['creator', StringSerializer],
-  ['daily_pay', AssetSerializer],
-  ['subject', StringSerializer],
-  ['permlink', StringSerializer],
-  [
-    'extensions',
-    ArraySerializer(StaticVariantSerializer([VoidSerializer, ProposalUpdateSerializer]))
-  ]
 ])
 
 const OperationSerializer = (buffer: ByteBuffer, operation: Operation) => {

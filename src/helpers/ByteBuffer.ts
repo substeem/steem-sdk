@@ -286,7 +286,6 @@ export class ByteBuffer {
     let src: Uint8Array
     if (source instanceof ByteBuffer) {
       src = new Uint8Array(source.buffer, source.offset, source.limit - source.offset)
-      source.offset += src.length
     } else if (source instanceof Uint8Array) {
       src = source
     } else if (source instanceof ArrayBuffer) {
@@ -578,6 +577,9 @@ export class ByteBuffer {
     const lenLength = lenResult.length
 
     offset += lenLength
+    if (lenValue < 0 || offset + lenValue > this.limit) {
+      throw new RangeError('Index out of bounds')
+    }
 
     // TextDecoder can take Uint8Array view directly
     const str = textDecoder.decode(new Uint8Array(this.buffer, offset, lenValue))
@@ -599,10 +601,10 @@ export class ByteBuffer {
     if (relative) offset = this.offset
     else offset = offset!
 
-    // const strBuffer = this.buffer.slice(offset, end)
-    // Faster to view if Shared? No, Decoder takes buffer or view.
-    // Making a view is cheap.
-    // But DataView vs Uint8Array. TextDecoder takes BufferSource (ArrayBuffer or ArrayBufferView).
+    if (length < 0 || offset < 0 || offset + length > this.limit) {
+      throw new RangeError('Index out of bounds')
+    }
+
     const str = textDecoder.decode(new Uint8Array(this.buffer, offset, length))
 
     if (relative) {

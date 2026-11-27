@@ -5,6 +5,7 @@ import { Signature } from './helpers/Signature.js'
 import { isAuthoritySatisfied } from './helpers/authority.js'
 import { SteemValidationError } from './errors.js'
 import type { Client } from './Client.js'
+import type { NodeHealthTracker } from './helpers/nodeHealth.js'
 import {
   Operation,
   OperationName,
@@ -26,8 +27,10 @@ import { cachedRPC } from './helpers/cachedRPC.js'
  * Parse blockchain ISO timestamp (e.g. "2026-11-19T06:55:00") into milliseconds UTC.
  * Ensures timestamps without explicit timezone indicator 'Z' are parsed as UTC.
  */
-export const chainTime = (time: string): number => {
-  return new Date(time.endsWith('Z') ? time : time + 'Z').getTime()
+export const chainTime = (time: string | Date): number => {
+  if (time instanceof Date) return time.getTime()
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(time)
+  return new Date(hasTz ? time : time + 'Z').getTime()
 }
 
 export interface TransactionOptions {
@@ -41,6 +44,8 @@ export interface TransactionOptions {
   nodes?: string[]
   timeout?: number
   retry?: number
+  nodeHealth?: NodeHealthTracker
+  addressPrefix?: string
 }
 
 export class Transaction {
@@ -56,6 +61,10 @@ export class Transaction {
 
   retry?: number
 
+  nodeHealth?: NodeHealthTracker
+
+  addressPrefix?: string
+
   private txId?: string
 
   constructor(options?: TransactionOptions | TransactionType | Transaction | any) {
@@ -67,6 +76,8 @@ export class Transaction {
       this.nodes = options.nodes ? [...options.nodes] : undefined
       this.timeout = options.timeout
       this.retry = options.retry
+      this.nodeHealth = options.nodeHealth
+      this.addressPrefix = options.addressPrefix
       if (this.transaction) {
         this.txId = this.digest().txId
       }
@@ -89,6 +100,8 @@ export class Transaction {
         this.nodes = tx.nodes ? [...tx.nodes] : undefined
         this.timeout = tx.timeout
         this.retry = tx.retry
+        this.nodeHealth = tx.nodeHealth
+        this.addressPrefix = tx.addressPrefix
       } else {
         this.transaction = { ...tx }
       }
@@ -107,6 +120,12 @@ export class Transaction {
       if (typeof options.retry === 'number') {
         this.retry = options.retry
       }
+      if (options.nodeHealth) {
+        this.nodeHealth = options.nodeHealth
+      }
+      if (options.addressPrefix) {
+        this.addressPrefix = options.addressPrefix
+      }
       if (this.transaction) {
         this.txId = this.digest().txId
       }
@@ -116,7 +135,9 @@ export class Transaction {
         'chainId' in options ||
         'nodes' in options ||
         'timeout' in options ||
-        'retry' in options)
+        'retry' in options ||
+        'nodeHealth' in options ||
+        'addressPrefix' in options)
     ) {
       if (typeof options.expiration === 'number') {
         this.expiration = options.expiration
@@ -132,6 +153,12 @@ export class Transaction {
       }
       if (typeof options.retry === 'number') {
         this.retry = options.retry
+      }
+      if (options.nodeHealth) {
+        this.nodeHealth = options.nodeHealth
+      }
+      if (options.addressPrefix) {
+        this.addressPrefix = options.addressPrefix
       }
     }
   }
@@ -180,6 +207,7 @@ export class Transaction {
     } else {
       this.transaction!.operations.push([operationOrName, maybeBody] as Operation)
     }
+    this.txId = undefined
   }
 
   /**
@@ -218,7 +246,7 @@ export class Transaction {
    */
   async broadcast(
     optionsOrSync: boolean | number = true,
-    retry = config.retry
+    retry?: number
   ): Promise<BroadcastResult | any> {
     if (!this.transaction) {
       throw new Error('Attempted to broadcast an empty transaction. Add operations first.')
@@ -236,14 +264,21 @@ export class Transaction {
     const synchronous = typeof optionsOrSync === 'boolean' ? optionsOrSync : true
     const timeout =
       typeof optionsOrSync === 'number' ? optionsOrSync * 1000 : (this.timeout ?? config.timeout)
-    const effectiveRetry = retry !== config.retry ? retry : (this.retry ?? config.retry)
+    const effectiveRetry = retry ?? this.retry ?? config.retry
     const method = synchronous
       ? 'condenser_api.broadcast_transaction_synchronous'
       : 'condenser_api.broadcast_transaction'
 
     let res: any
     try {
-      res = await callRPC(method, [this.transaction], timeout, effectiveRetry, this.nodes)
+      res = await callRPC(
+        method,
+        [this.transaction],
+        timeout,
+        effectiveRetry,
+        this.nodes,
+        this.nodeHealth
+      )
     } catch (e: any) {
       if (
         e instanceof RPCError &&
@@ -434,7 +469,7 @@ export class Transaction {
     }
 
     if (typeof accountOrKey === 'string') {
-      if (/^[A-Z]{3,}[0-9A-Za-z]{50}$/.test(accountOrKey)) {
+      if (accountOrKey.length >= 51) {
         try {
           const targetKey = PublicKey.from(accountOrKey)
           const targetHex = bytesToHex(targetKey.key)
@@ -455,7 +490,8 @@ export class Transaction {
           [[accountOrKey]],
           this.timeout,
           this.retry,
-          this.nodes
+          this.nodes,
+          this.nodeHealth
         )
         account = acc
       }
@@ -480,7 +516,8 @@ export class Transaction {
         },
         this.timeout,
         this.retry,
-        this.nodes
+        this.nodes,
+        this.nodeHealth
       )
     } catch {
       return { status: 'unknown' }
@@ -499,7 +536,8 @@ export class Transaction {
       [],
       this.timeout,
       this.retry,
-      this.nodes
+      this.nodes,
+      this.nodeHealth
     )
     const bytes = hexToBytes(props.head_block_id)
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)

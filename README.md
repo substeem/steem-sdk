@@ -5,7 +5,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-green.svg)](https://nodejs.org/)
 
 Lightweight and complete modern TypeScript SDK for the **Steem** blockchain, maintained by [Substeem](https://substeem.org) ([@substeem.app](https://steemit.com/@substeem.app)).
-Zero runtime dependencies, ~35 KB gzipped. Works in Node.js, modern browsers, Chrome Manifest V3 extensions, workers, and serverless runtimes.
+Zero runtime dependencies, ~54 KB gzipped (with tree-shakable subpaths down to 0.4 KB). Works in Node.js, modern browsers, Chrome Manifest V3 extensions, workers, and serverless runtimes.
 
 - **Zero Runtime Dependencies**: Noble cryptography (`@noble/curves`, `@noble/hashes`, `@noble/ciphers`) is compiled and inlined.
 - **Native Fetch Transport**: No `axios` overhead or Node polyfills required. Built-in `AbortSignal.timeout` support.

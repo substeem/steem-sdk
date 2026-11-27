@@ -1,4 +1,5 @@
 import { callRPC } from './call.js'
+import type { NodeHealthTracker } from './nodeHealth.js'
 
 /** Long enough to share data between back-to-back calls, short next to Steem's 3s block time */
 const CACHE_MS = 2000
@@ -13,7 +14,8 @@ export const cachedRPC = <T = any>(
   params: unknown[] | object = [],
   timeout?: number,
   retry?: number,
-  nodes?: string[]
+  nodes?: string[],
+  healthTracker?: NodeHealthTracker
 ): Promise<T> => {
   const key = method + JSON.stringify(params) + (nodes ? ':' + nodes.join(',') : '')
   const now = Date.now()
@@ -25,7 +27,7 @@ export const cachedRPC = <T = any>(
   for (const [k, entry] of cache) {
     if (now - entry.time > CACHE_MS) cache.delete(k)
   }
-  const result = callRPC<T>(method, params, timeout, retry, nodes)
+  const result = callRPC<T>(method, params, timeout, retry, nodes, healthTracker)
   const entry = { time: now, result }
   cache.set(key, entry)
   result.catch(() => {

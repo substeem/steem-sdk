@@ -167,27 +167,63 @@ export async function getRCPool(options?: RCOptions): Promise<any> {
 }
 
 /**
- * Calculates or looks up the approximate RC cost for account creation.
+ * Calculates or looks up the live RC cost for claiming/creating an account on Steem
+ * using Steem's `compute_rc_cost_of_resource` consensus curve formula.
  */
 export async function getAccountCreationCostRC(options?: RCOptions): Promise<number> {
   try {
-    const [params, pool] = await Promise.all([getRCParams(options), getRCPool(options)])
+    const dgpPromise = options?.client
+      ? options.client.call<DynamicGlobalProperties>(
+          'condenser_api.get_dynamic_global_properties',
+          [],
+          options.timeout
+        )
+      : callRPC<DynamicGlobalProperties>(
+          'condenser_api.get_dynamic_global_properties',
+          [],
+          options?.timeout
+        )
+
+    const [params, pool, dgp] = await Promise.all([
+      getRCParams(options),
+      getRCPool(options),
+      dgpPromise
+    ])
 
     const newAccParams = params?.resource_params?.resource_new_accounts
     const newAccPool = pool?.resource_pool?.resource_new_accounts?.pool
+    const totalVestingRaw = dgp?.total_vesting_shares
 
-    if (newAccParams && newAccPool) {
-      const coeffA = BigInt(newAccParams.price_curve_params.coeff_a)
-      const coeffB = BigInt(newAccParams.price_curve_params.coeff_b)
-      const shift = Number(newAccParams.price_curve_params.shift)
-      const poolVal = BigInt(newAccPool)
+    if (newAccParams && newAccPool !== undefined && totalVestingRaw) {
+      let totalVestingMicroVests = 0n
+      if (typeof totalVestingRaw === 'string') {
+        const [amtStr] = totalVestingRaw.trim().split(/\s+/)
+        const [whole, frac = ''] = amtStr.split('.')
+        totalVestingMicroVests = BigInt(whole + frac.padEnd(6, '0').slice(0, 6))
+      } else if (typeof totalVestingRaw === 'object' && 'amount' in totalVestingRaw) {
+        totalVestingMicroVests = BigInt((totalVestingRaw as any).amount)
+      }
 
-      // RC price curve calculation: (coeff_a / (pool + coeff_b)) >> shift
-      const denom = poolVal + coeffB
-      if (denom > 0n) {
-        const rawPrice = (coeffA / denom) >> BigInt(shift)
-        if (rawPrice > 0n) {
-          return Number(rawPrice)
+      // rc_regen = total_vesting_shares / (STEEM_RC_REGEN_TIME / STEEM_BLOCK_INTERVAL)
+      const rcRegen = totalVestingMicroVests / BigInt(STEEM_RC_REGEN_TIME / 3)
+      if (rcRegen > 0n) {
+        const coeffA = BigInt(newAccParams.price_curve_params.coeff_a)
+        const coeffB = BigInt(newAccParams.price_curve_params.coeff_b)
+        const shift = BigInt(newAccParams.price_curve_params.shift)
+        const resourceUnit = BigInt(newAccParams.resource_dynamics_params?.resource_unit ?? 10_000)
+        const poolVal = BigInt(newAccPool)
+
+        // Steem compute_rc_cost_of_resource:
+        // num = (((rc_regen * coeff_a) >> shift) + 1) * resource_unit
+        // denom = coeff_b + max(0, pool)
+        // cost = (num / denom) + 1
+        const num = (((rcRegen * coeffA) >> shift) + 1n) * resourceUnit
+        const denom = coeffB + (poolVal > 0n ? poolVal : 0n)
+        if (denom > 0n) {
+          const cost = num / denom + 1n
+          if (cost > 0n) {
+            return Number(cost)
+          }
         }
       }
     }

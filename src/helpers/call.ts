@@ -4,7 +4,6 @@ import { randomBytes } from '@noble/hashes/utils.js'
 import { SteemRPCError, SteemTimeoutError } from '../errors.js'
 import { defaultNodeHealthTracker, NodeHealthTracker } from './nodeHealth.js'
 
-let rpcIndex = 0
 let restIndex = 0
 let callIdCounter = 1
 
@@ -55,6 +54,22 @@ const post = async (
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(timeout)
     })
+    if (!res.ok) {
+      const contentType = res.headers?.get?.('content-type') || ''
+      if (contentType.includes('application/json')) {
+        try {
+          const json = await res.json()
+          if (json && typeof json === 'object' && ('error' in json || Array.isArray(json))) {
+            return json
+          }
+        } catch {
+          // fall through to HTTP error
+        }
+      }
+      throw new Error(
+        `HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''} from ${targetUrl}`
+      )
+    }
     return await res.json()
   } catch (err: any) {
     if (err?.name === 'TimeoutError' || err?.message?.toLowerCase().includes('timeout')) {
@@ -268,7 +283,8 @@ export async function callREST<T = any>(
   timeout = config.timeout,
   retry = config.retry
 ): Promise<T> {
-  if (!Array.isArray(config.restNodes) || config.restNodes.length === 0) {
+  const isFullUrl = endpoint.startsWith('http://') || endpoint.startsWith('https://')
+  if (!isFullUrl && (!Array.isArray(config.restNodes) || config.restNodes.length === 0)) {
     throw new Error('config.restNodes must be a non-empty array of node URLs')
   }
   let path = endpoint
@@ -284,14 +300,16 @@ export async function callREST<T = any>(
   }
   const search = query.size ? `?${query}` : ''
   for (let tries = 0; ; tries++) {
-    if (restIndex >= config.restNodes.length) {
-      restIndex = 0
+    let url: string
+    if (isFullUrl) {
+      url = validateNodeUrl(path) + search
+    } else {
+      if (restIndex >= config.restNodes.length) {
+        restIndex = 0
+      }
+      const base = validateNodeUrl(config.restNodes[restIndex]).replace(/\/+$/, '')
+      url = `${base}${path.startsWith('/') ? '' : '/'}${path}${search}`
     }
-    const base = validateNodeUrl(config.restNodes[restIndex]).replace(/\/+$/, '')
-    const url =
-      path.startsWith('http://') || path.startsWith('https://')
-        ? path + search
-        : `${base}${path.startsWith('/') ? '' : '/'}${path}${search}`
     let status = 0
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(timeout) })
@@ -306,11 +324,22 @@ export async function callREST<T = any>(
         throw new Error(`HTTP ${status} - Client Error: ${url}`)
       }
       return (await response.json()) as T
-    } catch (e) {
+    } catch (e: any) {
+      const wrapped =
+        e?.name === 'TimeoutError' || e?.message?.toLowerCase().includes('timeout')
+          ? new SteemTimeoutError(`REST request to ${url} timed out after ${timeout}ms`, {
+              node: url,
+              method: endpoint,
+              timeoutMs: timeout,
+              cause: e
+            })
+          : e
       if ((status >= 400 && status < 500 && status !== 429) || tries >= retry) {
-        throw e
+        throw wrapped
       }
-      changeRESTNode()
+      if (!isFullUrl) {
+        changeRESTNode()
+      }
     }
   }
 }
@@ -326,14 +355,16 @@ export const callWithQuorum = async <T = any>(
   method: string,
   params: any[] | object = [],
   quorum = 2,
-  nodes = config.nodes
+  nodes = config.nodes,
+  timeout = config.timeout,
+  healthTracker: NodeHealthTracker = defaultNodeHealthTracker
 ): Promise<T> => {
   const nodePool = nodes || config.nodes
   if (!Array.isArray(nodePool) || nodePool.length === 0) {
     throw new Error('config.nodes must be a non-empty array')
   }
   if (quorum > nodePool.length) {
-    throw new Error('quorum > config.nodes.length')
+    throw new Error('quorum > nodePool.length')
   }
   // Uniform Fisher-Yates shuffle using cryptographically secure random values
   const shuffleNodes = (arr: string[]): string[] => {
@@ -350,6 +381,7 @@ export const callWithQuorum = async <T = any>(
   let allNodes = shuffleNodes(nodePool)
   let currentBatchSize = Math.min(quorum, allNodes.length)
   let allResults: any[] = []
+  let lastRpcError: RPCError | undefined
   while (currentBatchSize > 0 && allNodes.length > 0) {
     // Take next batch of nodes
     const batchNodes = allNodes.splice(0, currentBatchSize)
@@ -357,10 +389,21 @@ export const callWithQuorum = async <T = any>(
     const batchResults: any[] = []
     // Launch batch calls in parallel
     for (let i = 0; i < batchNodes.length; i++) {
+      const node = batchNodes[i]
+      const startTime = performance.now()
       promises.push(
-        jsonRPCCall(batchNodes[i], method, params, undefined, true)
-          .then((data) => batchResults.push(data))
-          .catch(() => {})
+        jsonRPCCall(node, method, params, timeout, true)
+          .then((data) => {
+            healthTracker.recordSuccess(node, performance.now() - startTime)
+            batchResults.push(data)
+          })
+          .catch((err) => {
+            const isTimeout = err instanceof SteemTimeoutError || err?.name === 'TimeoutError'
+            healthTracker.recordFailure(node, isTimeout)
+            if (err instanceof RPCError) {
+              lastRpcError = err
+            }
+          })
       )
     }
     await Promise.all(promises)
@@ -373,16 +416,34 @@ export const callWithQuorum = async <T = any>(
     // Prepare next batch
     currentBatchSize = Math.min(quorum, allNodes.length)
     if (currentBatchSize === 0) {
+      if (lastRpcError && allResults.length === 0) {
+        throw lastRpcError
+      }
       throw new Error('No more nodes available.')
     }
   }
+  if (lastRpcError && allResults.length === 0) {
+    throw lastRpcError
+  }
   throw new Error("Couldn't reach quorum.")
+}
+
+function canonicalStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map(canonicalStringify).join(',') + ']'
+  }
+  const obj = value as Record<string, unknown>
+  const keys = Object.keys(obj).sort()
+  return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalStringify(obj[k])).join(',') + '}'
 }
 
 function findConsensus(results: any[], quorum: number) {
   const resultGroups = new Map<string, any[]>()
   for (const result of results) {
-    const key = JSON.stringify(result)
+    const key = canonicalStringify(result)
     if (!resultGroups.has(key)) {
       resultGroups.set(key, [])
     }
@@ -390,13 +451,6 @@ function findConsensus(results: any[], quorum: number) {
   }
   const consensusGroup = Array.from(resultGroups.values()).find((group) => group.length >= quorum)
   return consensusGroup ? consensusGroup[0] : undefined
-}
-
-const changeRPCNode = (newNodeIndex = rpcIndex + 1) => {
-  if (newNodeIndex > config.nodes.length - 1) {
-    newNodeIndex = 0
-  }
-  rpcIndex = newNodeIndex
 }
 
 const changeRESTNode = (newNodeIndex = restIndex + 1) => {

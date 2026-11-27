@@ -11,8 +11,10 @@ import { cachedRPC } from './cachedRPC.js'
  * Parse blockchain ISO timestamp (e.g. "2026-11-19T06:55:00") into milliseconds UTC.
  * Ensures timestamps without explicit timezone indicator 'Z' are parsed as UTC.
  */
-export const chainTime = (time: string): number => {
-  return new Date(time.endsWith('Z') ? time : time + 'Z').getTime()
+export const chainTime = (time: string | Date): number => {
+  if (time instanceof Date) return time.getTime()
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(time)
+  return new Date(hasTz ? time : time + 'Z').getTime()
 }
 
 /** Asset as returned by condenser_api (`"1.000 STEEM"`) or by database_api (NAI object) */
@@ -101,6 +103,9 @@ export const parseAsset = (asset: AssetInput): { amount: number; symbol: string 
   let parsed: { amount: number; symbol: string }
   if (typeof asset === 'string') {
     const parts = asset.trim().split(/\s+/)
+    if (parts.length !== 2 || !/^-?\d+(?:\.\d+)?$/.test(parts[0])) {
+      throw new Error(`Invalid asset: ${JSON.stringify(asset)}`)
+    }
     parsed = { amount: Number(parts[0]), symbol: parts[1] }
   } else {
     parsed = {
@@ -147,7 +152,10 @@ export const spToVests = async (sp: number | AssetInput): Promise<number> => {
 
 const effectiveVests = (account: StakeAccount): number => {
   // to_withdraw and withdrawn are in micro-VESTS
-  const remainingPowerDown = (Number(account.to_withdraw) - Number(account.withdrawn)) / 1e6
+  const remainingPowerDown = Math.max(
+    0,
+    (Number(account.to_withdraw) - Number(account.withdrawn)) / 1e6
+  )
   return (
     amountOf(account.vesting_shares) -
     amountOf(account.delegated_vesting_shares) +
@@ -225,7 +233,9 @@ export const rsharesToSBD = async (rshares: number): Promise<number> => {
     cachedRPC('condenser_api.get_reward_fund', ['post']),
     medianPrice()
   ])
-  return ((rshares * amountOf(fund.reward_balance)) / Number(fund.recent_claims)) * price
+  const recentClaims = Number(fund.recent_claims)
+  if (!Number.isFinite(recentClaims) || recentClaims <= 0) return 0
+  return ((rshares * amountOf(fund.reward_balance)) / recentClaims) * price
 }
 
 /** Estimated SBD value of a vote, author and curation rewards combined */
