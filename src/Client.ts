@@ -24,6 +24,17 @@ import {
 import * as memoHelpers from './helpers/memo.js'
 import * as utilsHelpers from './helpers/utils.js'
 import * as authorityHelpers from './helpers/authority.js'
+import {
+  rerankTrending,
+  buildColdStartFeed,
+  hydrateUserSignals,
+  type FeedPost,
+  type RankedFeedPost,
+  type RerankTrendingOptions,
+  type ColdStartFeedOptions,
+  type HydrateUserSignalsOptions,
+  type UserSignals
+} from './feeds/index.js'
 import type {
   ExtendedAccount,
   DynamicGlobalProperties,
@@ -340,6 +351,40 @@ export class ClientAuthorityAPI {
   }
 }
 
+export class ClientFeedsAPI {
+  constructor(private client: Client) {}
+
+  /**
+   * Reranks raw `bridge.get_ranked_posts` or `condenser_api` posts client-side.
+   */
+  rerankTrending<T extends FeedPost>(
+    posts: readonly T[],
+    options?: RerankTrendingOptions
+  ): RankedFeedPost<T>[] {
+    return rerankTrending(posts, options)
+  }
+
+  /**
+   * Builds a cold-start diversified feed (Page 1 stratified, Page 2+ session-bandit).
+   */
+  buildColdStartFeed<T extends FeedPost>(
+    posts: readonly T[],
+    options?: ColdStartFeedOptions
+  ): RankedFeedPost<T>[] {
+    return buildColdStartFeed(posts, options)
+  }
+
+  /**
+   * Hydrates on-chain behavioral signals for `username` using this Client's RPC pool.
+   */
+  async hydrateUserSignals(
+    username: string,
+    options?: Omit<HydrateUserSignalsOptions, 'client'>
+  ): Promise<UserSignals> {
+    return hydrateUserSignals(this.client, username, options)
+  }
+}
+
 /**
  * High-level Steem RPC client providing isolated instance-scoped configuration,
  * smart circuit breaking, and complete namespace APIs (database, broadcast, rc, memo, utils, authority).
@@ -351,6 +396,7 @@ export class Client {
   readonly memo: ClientMemoAPI
   readonly utils: ClientUtilsAPI
   readonly authority: ClientAuthorityAPI
+  readonly feeds: ClientFeedsAPI
   readonly nodeHealth: NodeHealthTracker
 
   nodes: string[]
@@ -377,6 +423,7 @@ export class Client {
     this.memo = new ClientMemoAPI(this)
     this.utils = new ClientUtilsAPI(this)
     this.authority = new ClientAuthorityAPI(this)
+    this.feeds = new ClientFeedsAPI(this)
   }
 
   /**

@@ -133,6 +133,31 @@ for await (const { block, trx_id, op } of streamOperations<['transfer', Transfer
 }
 ```
 
+### 7. Client-Side Feed Reranking, Cold-Start & Signal Hydration (`@substeem/steem-sdk/feeds`)
+```typescript
+import { Client } from '@substeem/steem-sdk'
+import {
+  SessionTracker,
+  rerankTrending,
+  buildColdStartFeed,
+  hydrateUserSignals
+} from '@substeem/steem-sdk/feeds'
+
+// 1. Track anonymous session micro-signals in localStorage (SSR-safe)
+const session = new SessionTracker({ storageKey: 'substeem_anon_v1' })
+session.trackDwell('@alice/macro-lens-guide', 42, { author: 'alice', tags: ['photography'] })
+
+// 2. Rerank raw Steem RPC posts locally (log-SP compression + replies + gravity decay)
+const client = new Client()
+const rawPosts = await client.call('bridge.get_ranked_posts', { sort: 'trending', limit: 20 })
+const betterTrending = rerankTrending(rawPosts, { gravity: 1.6, replyWeight: 2.5 })
+const coldStartFeed = buildColdStartFeed(rawPosts, { firstPageSize: 10, session })
+
+// 3. Hydrate on-chain behavioral profile (history + following + account) on login
+const onChainSignals = await client.feeds.hydrateUserSignals('alice', { limit: 150 })
+const anonPayload = session.exportAndClear()
+```
+
 ---
 
 ## Building

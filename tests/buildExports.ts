@@ -74,12 +74,39 @@ export const buildExportTests = async () => {
     return e1.code === -32000 && e2.code === -32000 && e1.name === 'SteemRPCError'
   })
 
+  await runTest('Subpath /feeds exports SessionTracker, rerankTrending, and vector helpers', async () => {
+    const {
+      SessionTracker: CjsSession,
+      rerankTrending: cjsRerank,
+      l2Normalize: cjsNorm
+    } = require('../dist/feeds.cjs')
+    const {
+      SessionTracker: EsmSession,
+      rerankTrending: esmRerank,
+      l2Normalize: esmNorm
+    } = await import('../dist/feeds.mjs')
+    const s1 = new CjsSession()
+    const s2 = new EsmSession()
+    s1.trackChip('steem', 1)
+    s2.trackChip('steem', 1)
+    const v1 = cjsNorm([3, 4])
+    const v2 = esmNorm([3, 4])
+    return (
+      typeof cjsRerank === 'function' &&
+      typeof esmRerank === 'function' &&
+      s1.getChips().steem === 1 &&
+      s2.getChips().steem === 1 &&
+      Math.abs(v1[0] - 0.6) < 1e-5 &&
+      Math.abs(v2[1] - 0.8) < 1e-5
+    )
+  })
+
   await runTest('dist contains isolated entry files without extra hashed chunks', async () => {
     const files = await readdir(distDir)
     const extraChunks = files.filter(
       (f) =>
         f.endsWith('.mjs') &&
-        !['index.mjs', 'crypto.mjs', 'math.mjs', 'rpc.mjs', 'errors.mjs'].includes(f)
+        !['index.mjs', 'crypto.mjs', 'math.mjs', 'rpc.mjs', 'errors.mjs', 'feeds.mjs'].includes(f)
     )
     return extraChunks.length === 0
   })
@@ -105,7 +132,7 @@ export const buildExportTests = async () => {
   await runTest('package.json exports include dual types for all subpaths', () => {
     const pkg = JSON.parse(readFileSync(join(distDir, '../package.json'), 'utf8'))
     const exp = pkg.exports
-    const subpaths = ['.', './crypto', './math', './rpc', './errors']
+    const subpaths = ['.', './crypto', './math', './rpc', './errors', './feeds']
     for (const sub of subpaths) {
       if (!exp[sub]?.import?.types || !exp[sub]?.require?.types) {
         return false

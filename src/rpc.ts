@@ -7,6 +7,7 @@ export {
   ClientMemoAPI,
   ClientUtilsAPI,
   ClientAuthorityAPI,
+  ClientFeedsAPI,
   type ClientOptions,
   type ClientConfig
 } from './Client.js'

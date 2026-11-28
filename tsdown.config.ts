@@ -67,5 +67,6 @@ export default defineConfig([
   createConfig('src/crypto.ts', false),
   createConfig('src/math.ts', false),
   createConfig('src/rpc.ts', false),
-  createConfig('src/errors.ts', false)
+  createConfig('src/errors.ts', false),
+  createConfig('src/feeds.ts', false)
 ])
