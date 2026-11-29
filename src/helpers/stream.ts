@@ -208,8 +208,8 @@ export async function* streamBlockNumbers(options: StreamOptions = {}): AsyncGen
  * Catches up on past blocks in batches, then follows the chain as new blocks become irreversible.
  * Steem blocks become irreversible within a few seconds, so this is close to real time.
  *
- * Stop by `break`ing out of the loop. On network failure the stream throws;
- * resume with `from: lastBlock.block_num + 1`.
+ * Stop by `break`ing out of the loop or passing an `AbortSignal`. Transient network errors
+ * are automatically retried with exponential backoff and jitter; fatal configuration errors throw immediately.
  *
  * @example
  * ```typescript

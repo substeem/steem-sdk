@@ -1,6 +1,6 @@
 {
   "name": "@substeem/steem-sdk",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Lightweight and complete TypeScript SDK for Steem blockchain operations. Create, sign, and broadcast transactions with full type safety, cryptographic utilities, and serialization support.",
   "author": "Substeem",
   "license": "MIT",
@@ -65,6 +65,16 @@
       "require": {
         "types": "./dist/feeds.d.cts",
         "default": "./dist/feeds.cjs"
+      }
+    },
+    "./wallet": {
+      "import": {
+        "types": "./dist/wallet.d.mts",
+        "default": "./dist/wallet.mjs"
+      },
+      "require": {
+        "types": "./dist/wallet.d.cts",
+        "default": "./dist/wallet.cjs"
       }
     },
     "./package.json": "./package.json"

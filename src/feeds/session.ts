@@ -1,4 +1,5 @@
 import { SteemValidationError } from '../errors.js'
+import { normalizeTag } from '../helpers/metadata.js'
 import type {
   SessionEvent,
   SessionPayload,
@@ -43,10 +44,6 @@ function resolveStorage(custom?: StorageLike): StorageLike {
     // Restricted browser contexts (sandboxed iframes / Safari private mode) throw on access
   }
   return createMemoryStorage()
-}
-
-function normalizeTag(tag: string): string {
-  return tag.trim().toLowerCase().replace(/^#/, '')
 }
 
 function normalizePermlink(permlink: string): string {
@@ -116,11 +113,6 @@ export class SessionTracker {
       value: Math.round(seconds * 100) / 100,
       timestamp: Date.now()
     })
-
-    if (seconds >= this.minDwellSeconds && meta?.tags?.length) {
-      const boost = Math.min(2, Math.log1p(seconds / 15))
-      this.bumpTags(meta.tags, boost)
-    }
     this.persist()
   }
 
@@ -138,9 +130,6 @@ export class SessionTracker {
       value: 1,
       timestamp: Date.now()
     })
-    if (meta?.tags?.length) {
-      this.bumpTags(meta.tags, 0.5)
-    }
     this.persist()
   }
 
@@ -158,9 +147,6 @@ export class SessionTracker {
       value: 1,
       timestamp: Date.now()
     })
-    if (meta?.tags?.length) {
-      this.bumpTags(meta.tags, -0.2)
-    }
     this.persist()
   }
 
@@ -196,18 +182,47 @@ export class SessionTracker {
   }
 
   /**
-   * Unified event-tracking helper supporting `'dwell'`, `'click'`, and `'skip'`.
+   * Records a vote signal on a post identifier (`weightPercent` in `[-100, 100]`, default `100`).
+   */
+  trackVote(permlink: string, weightPercent = 100, meta?: SessionTrackMeta): void {
+    const target = normalizePermlink(permlink)
+    if (!Number.isFinite(weightPercent)) {
+      throw new SteemValidationError('Vote weight must be a finite number', {
+        field: 'weightPercent',
+        value: weightPercent,
+        reason: 'invalid_weight'
+      })
+    }
+
+    this.markSeenInternal(target)
+    const normalized = Math.max(-1, Math.min(1, weightPercent / 100))
+    this.pushEvent({
+      type: 'vote',
+      target,
+      author: meta?.author,
+      tags: this.cleanTags(meta?.tags),
+      value: Math.round(normalized * 1000) / 1000,
+      timestamp: Date.now()
+    })
+    this.persist()
+  }
+
+  /**
+   * Unified event-tracking helper supporting `'dwell'`, `'click'`, `'skip'`, and `'vote'`.
+   * For `'dwell'`, `valueOrWeight` is seconds; for `'vote'`, `valueOrWeight` is `weightPercent` (default `100`).
    */
   trackEvent(
     permlink: string,
-    type: 'dwell' | 'click' | 'skip',
-    sec?: number,
+    type: 'dwell' | 'click' | 'skip' | 'vote',
+    valueOrWeight?: number,
     meta?: SessionTrackMeta
   ): void {
     if (type === 'dwell') {
-      this.trackDwell(permlink, sec ?? 0, meta)
+      this.trackDwell(permlink, valueOrWeight ?? 0, meta)
     } else if (type === 'click') {
       this.trackClick(permlink, meta)
+    } else if (type === 'vote') {
+      this.trackVote(permlink, valueOrWeight ?? 100, meta)
     } else {
       this.trackSkip(permlink, meta)
     }
@@ -442,8 +457,9 @@ export function summarizeSessionPayload(
         tagDelta = strength * 0.4 * decay
       }
     } else if (ev.type === 'vote') {
-      authorDelta = 1.5 * decay
-      tagDelta = 0.8 * decay
+      const weight = Number.isFinite(ev.value) ? (ev.value as number) : 1
+      authorDelta = 1.5 * weight * decay
+      tagDelta = 0.8 * weight * decay
     } else if (ev.type === 'skip') {
       authorDelta = -0.35 * decay
       tagDelta = -0.15 * decay

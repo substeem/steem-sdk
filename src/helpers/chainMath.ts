@@ -292,6 +292,7 @@ export const estimateAccountValue = async (account: string | WalletAccount): Pro
 /** Converts raw reputation (e.g. `"79470587263453"`) to the familiar score (e.g. `66.2`) */
 export const formatReputation = (raw: number | string): number => {
   const rep = Number(raw)
+  if (!Number.isFinite(rep)) return 25
   return Math.max(Math.log10(Math.abs(rep)) - 9, 0) * Math.sign(rep) * 9 + 25
 }
 

@@ -22,16 +22,9 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { config } from './config.js'
 import { callRPC, RPCError } from './helpers/call.js'
 import { cachedRPC } from './helpers/cachedRPC.js'
+import { chainTime } from './helpers/chainMath.js'
 
-/**
- * Parse blockchain ISO timestamp (e.g. "2026-11-19T06:55:00") into milliseconds UTC.
- * Ensures timestamps without explicit timezone indicator 'Z' are parsed as UTC.
- */
-export const chainTime = (time: string | Date): number => {
-  if (time instanceof Date) return time.getTime()
-  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(time)
-  return new Date(hasTz ? time : time + 'Z').getTime()
-}
+export { chainTime }
 
 export interface TransactionOptions {
   transaction?: TransactionType | Transaction

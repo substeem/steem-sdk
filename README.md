@@ -158,6 +158,18 @@ const onChainSignals = await client.feeds.hydrateUserSignals('alice', { limit: 1
 const anonPayload = session.exportAndClear()
 ```
 
+### 8. Bridge API, Core Op Builders & Browser Keychain Signer
+```typescript
+import { Client, ops } from '@substeem/steem-sdk'
+import { KeychainSigner } from '@substeem/steem-sdk/wallet'
+
+const client = new Client()
+const posts = await client.bridge.getRankedPosts({ sort: 'trending', limit: 10 })
+
+const signer = new KeychainSigner('alice')
+await signer.broadcast([ops.vote('alice', posts[0].author, posts[0].permlink, 100)])
+```
+
 ---
 
 ## Building

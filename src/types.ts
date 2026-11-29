@@ -224,12 +224,6 @@ export interface WitnessSetPropertiesOperation {
   extensions: []
 }
 
-export interface AccountWitnessVoteOperation {
-  account: string
-  witness: string
-  approve: boolean
-}
-
 export interface DeclineVotingRightsOperation {
   account: string
   decline: boolean

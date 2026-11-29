@@ -101,38 +101,73 @@ export const buildExportTests = async () => {
     )
   })
 
-  await runTest('dist contains isolated entry files without extra hashed chunks', async () => {
-    const files = await readdir(distDir)
-    const extraChunks = files.filter(
-      (f) =>
-        f.endsWith('.mjs') &&
-        !['index.mjs', 'crypto.mjs', 'math.mjs', 'rpc.mjs', 'errors.mjs', 'feeds.mjs'].includes(f)
+  await runTest('Subpath /wallet exports KeychainSigner and LocalKeySigner', async () => {
+    const { KeychainSigner: CjsKc, LocalKeySigner: CjsLocal } = require('../dist/wallet.cjs')
+    const { KeychainSigner: EsmKc, LocalKeySigner: EsmLocal } = await import('../dist/wallet.mjs')
+    const s1 = new CjsKc('alice')
+    const s2 = new EsmKc('alice')
+    return (
+      s1.username === 'alice' &&
+      s2.username === 'alice' &&
+      typeof CjsLocal === 'function' &&
+      typeof EsmLocal === 'function'
     )
-    return extraChunks.length === 0
+  })
+
+  await runTest('Shared chunks eliminate bundle duplication across subpath entries', async () => {
+    const files = await readdir(distDir)
+    const requiredEntries = [
+      'index.mjs',
+      'index.cjs',
+      'crypto.mjs',
+      'crypto.cjs',
+      'math.mjs',
+      'math.cjs',
+      'rpc.mjs',
+      'rpc.cjs',
+      'errors.mjs',
+      'errors.cjs',
+      'feeds.mjs',
+      'feeds.cjs',
+      'wallet.mjs',
+      'wallet.cjs'
+    ]
+    const allPresent = requiredEntries.every((f) => files.includes(f))
+    // Lightweight subpaths should delegate to shared chunks instead of duplicating @noble/curves
+    const rpcCjs = readFileSync(join(distDir, 'rpc.cjs'), 'utf8')
+    const feedsCjs = readFileSync(join(distDir, 'feeds.cjs'), 'utf8')
+    const mathCjs = readFileSync(join(distDir, 'math.cjs'), 'utf8')
+    return (
+      allPresent &&
+      rpcCjs.length < 10_000 &&
+      feedsCjs.length < 10_000 &&
+      mathCjs.length < 10_000 &&
+      !rpcCjs.includes('secp256k1')
+    )
   })
 
   await runTest('CJS build is self-contained (no require of ESM-only deps)', () => {
-    const cjs = readFileSync(join(distDir, 'index.cjs'), 'utf8')
+    const files = readFileSync(join(distDir, 'index.cjs'), 'utf8')
     return (
-      !cjs.includes('require("bs58")') &&
-      !cjs.includes("require('bs58')") &&
-      !cjs.includes('require("@noble/') &&
-      !cjs.includes("require('@noble/")
+      !files.includes('require("bs58")') &&
+      !files.includes("require('bs58')") &&
+      !files.includes('require("@noble/') &&
+      !files.includes("require('@noble/")
     )
   })
 
-  await runTest('ESM build is self-contained (no runtime chunk or bare dep imports)', () => {
-    const esm = readFileSync(join(distDir, 'index.mjs'), 'utf8')
-    return (
-      !/from\s*["']\.\/(chunk-|rolldown-runtime-)/.test(esm) &&
-      !/^(?:import|export)\s.+\sfrom\s*['"](?:bs58|@noble\/)/m.test(esm)
-    )
+  await runTest('ESM build is self-contained (no bare external dep imports)', async () => {
+    const files = (await readdir(distDir)).filter((f) => f.endsWith('.mjs'))
+    return files.every((f) => {
+      const esm = readFileSync(join(distDir, f), 'utf8')
+      return !/^(?:import|export)\s.+\sfrom\s*['"](?:bs58|@noble\/)/m.test(esm)
+    })
   })
 
   await runTest('package.json exports include dual types for all subpaths', () => {
     const pkg = JSON.parse(readFileSync(join(distDir, '../package.json'), 'utf8'))
     const exp = pkg.exports
-    const subpaths = ['.', './crypto', './math', './rpc', './errors', './feeds']
+    const subpaths = ['.', './crypto', './math', './rpc', './errors', './feeds', './wallet']
     for (const sub of subpaths) {
       if (!exp[sub]?.import?.types || !exp[sub]?.require?.types) {
         return false
@@ -141,15 +176,13 @@ export const buildExportTests = async () => {
     return true
   })
 
-  await runTest('JSDoc is stripped, license comments are kept', () => {
-    const esm = readFileSync(join(distDir, 'index.mjs'), 'utf8')
-    const cjs = readFileSync(join(distDir, 'index.cjs'), 'utf8')
-    return (
-      esm.includes('@license') &&
-      cjs.includes('@license') &&
-      !esm.includes('@example') &&
-      !cjs.includes('@example')
-    )
+  await runTest('JSDoc is stripped, license comments are kept', async () => {
+    const allJs = (await readdir(distDir))
+      .filter((f) => f.endsWith('.mjs') || f.endsWith('.cjs'))
+      .map((f) => readFileSync(join(distDir, f), 'utf8'))
+    const hasLicenseEsm = allJs.some((c) => c.includes('@license'))
+    const noExample = allJs.every((c) => !c.includes('@example'))
+    return hasLicenseEsm && noExample
   })
 
   console.log(`\nBuild export tests: ${passedTests}/${totalTests} passed\n`)

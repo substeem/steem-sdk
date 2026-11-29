@@ -1,5 +1,4 @@
 import { Transaction, TransactionOptions } from './Transaction.js'
-import type { Operation, OperationName, OperationPayloadMap } from './types.js'
 
 export { Transaction, chainTime, type TransactionOptions } from './Transaction.js'
 export {
@@ -68,29 +67,69 @@ export {
 } from './helpers/stream.js'
 export { config } from './config.js'
 export { Serializer } from './helpers/serializer.js'
+export {
+  BridgeAPI,
+  type BridgeSort,
+  type AccountPostSort,
+  type RankedPostsParams,
+  type AccountPostsParams,
+  type ListCommunitiesParams
+} from './helpers/bridge.js'
+export {
+  ops,
+  parsePostMetadata,
+  uploadImage,
+  type ParsedPostMetadata,
+  type PostBuilderOptions,
+  type ReplyBuilderOptions
+} from './helpers/ops.js'
+export {
+  SessionTracker,
+  summarizeSessionPayload,
+  hydrateUserSignals,
+  rerankTrending,
+  buildColdStartFeed,
+  extractPostTags,
+  l2Normalize,
+  dotProduct,
+  cosineSimilarity,
+  blendVectors,
+  computeConfidenceAlpha,
+  centroid,
+  type StorageLike,
+  type SessionEventType,
+  type SessionEvent,
+  type SessionPayload,
+  type SessionTrackMeta,
+  type SessionTrackerOptions,
+  type SessionSignalSummary,
+  type FeedRPCClient,
+  type HydrateUserSignalsOptions,
+  type FollowingEntry,
+  type HydratedAccountSummary,
+  type HydratedInteraction,
+  type WeightedTarget,
+  type UserSignals,
+  type FeedPostVote,
+  type FeedPostStats,
+  type FeedPostMetadata,
+  type FeedPost,
+  type ScoreBreakdown,
+  type RankedFeedPost,
+  type RerankTrendingOptions,
+  type ColdStartFeedOptions,
+  type VectorInput
+} from './feeds/index.js'
 export * as utils from './helpers/utils.js'
 export * as authority from './helpers/authority.js'
 export * as rc from './helpers/rc.js'
 
 /**
- * Ergonomic helper to construct a new Transaction with typed operations.
+ * Ergonomic helper to construct a new Transaction.
+ * Populate chain headers and operations via `await tx.create(operations)` or `await tx.addOperation(...)`.
  */
-export function createTransaction<O extends OperationName>(
-  operations?: [O, OperationPayloadMap[O]][] | Operation[],
-  options?: TransactionOptions
-): Transaction {
-  const tx = new Transaction(options)
-  if (operations && operations.length > 0) {
-    tx.transaction = {
-      expiration: new Date(Date.now() + (options?.expiration ?? 60_000)).toISOString().slice(0, -5),
-      extensions: [],
-      operations: operations as Operation[],
-      ref_block_num: 0,
-      ref_block_prefix: 0,
-      signatures: []
-    }
-  }
-  return tx
+export function createTransaction(options?: TransactionOptions): Transaction {
+  return new Transaction(options)
 }
 
 // Export all blockchain types

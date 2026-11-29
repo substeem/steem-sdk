@@ -24,6 +24,7 @@ import {
 import * as memoHelpers from './helpers/memo.js'
 import * as utilsHelpers from './helpers/utils.js'
 import * as authorityHelpers from './helpers/authority.js'
+import { BridgeAPI } from './helpers/bridge.js'
 import {
   rerankTrending,
   buildColdStartFeed,
@@ -58,6 +59,8 @@ export interface ClientOptions {
   retry?: number
   chainId?: string
   addressPrefix?: string
+  indexerUrl?: string
+  indexerTimeout?: number
 }
 
 export interface ClientConfig {
@@ -66,6 +69,8 @@ export interface ClientConfig {
   nodes: string[]
   timeout: number
   retry: number
+  indexerUrl?: string
+  indexerTimeout: number
 }
 
 export class DatabaseAPI {
@@ -352,7 +357,111 @@ export class ClientAuthorityAPI {
 }
 
 export class ClientFeedsAPI {
+  private consecutiveFailures = 0
+  private cooldownUntil = 0
+
   constructor(private client: Client) {}
+
+  private async fetchIndexer<T>(path: string, init?: RequestInit): Promise<T> {
+    if (!this.client.indexerUrl || Date.now() < this.cooldownUntil) {
+      throw new Error('Indexer unavailable')
+    }
+    try {
+      const res = await fetch(`${this.client.indexerUrl}${path}`, {
+        ...init,
+        headers: { 'Content-Type': 'application/json', ...init?.headers },
+        signal: AbortSignal.timeout(this.client.indexerTimeout)
+      })
+      if (!res.ok) throw new Error(`Indexer HTTP ${res.status}`)
+      this.consecutiveFailures = 0
+      this.cooldownUntil = 0
+      return (await res.json()) as T
+    } catch (err) {
+      if (++this.consecutiveFailures >= 2) {
+        this.cooldownUntil = Date.now() + 60_000
+      }
+      throw err
+    }
+  }
+
+  /**
+   * Fetches Trending feed from `client.indexerUrl` with circuit breaker, falling back to
+   * `client.bridge.getRankedPosts` + client-side `rerankTrending`.
+   */
+  async getTrending(
+    options: {
+      tag?: string
+      limit?: number
+      observer?: string
+      rerank?: RerankTrendingOptions
+    } = {}
+  ): Promise<{ posts: FeedPost[]; source: 'indexer' | 'rpc-fallback' }> {
+    const limit = options.limit ?? 20
+    try {
+      const qs = new URLSearchParams({
+        limit: String(limit),
+        ...(options.tag ? { tag: options.tag } : {})
+      })
+      const data = await this.fetchIndexer<{ posts: FeedPost[] }>(`/api/feeds/trending?${qs}`)
+      return { posts: data.posts, source: 'indexer' }
+    } catch {
+      const raw = await this.client.bridge.getRankedPosts({
+        sort: 'trending',
+        tag: options.tag,
+        observer: options.observer,
+        limit: Math.min(limit * 2, 100)
+      })
+      return {
+        posts: rerankTrending(raw, options.rerank).slice(0, limit),
+        source: 'rpc-fallback'
+      }
+    }
+  }
+
+  /**
+   * Fetches personalized For You feed from `client.indexerUrl` with circuit breaker,
+   * falling back to `client.bridge.getRankedPosts` + `buildColdStartFeed`.
+   */
+  async getForYou(
+    options: {
+      username?: string
+      session?: any
+      limit?: number
+      lang?: string
+      coldStart?: ColdStartFeedOptions
+    } = {}
+  ): Promise<{ posts: FeedPost[]; source: 'indexer' | 'rpc-fallback' }> {
+    const limit = options.limit ?? 20
+    const serializedSession =
+      options.session && typeof options.session.getPayload === 'function'
+        ? options.session.getPayload()
+        : (options.session ?? null)
+    try {
+      const data = await this.fetchIndexer<{ posts: FeedPost[] }>('/api/feeds/for-you', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: options.username ?? null,
+          session: serializedSession,
+          limit,
+          lang: options.lang ?? 'en'
+        })
+      })
+      return { posts: data.posts, source: 'indexer' }
+    } catch {
+      const raw = await this.client.bridge.getRankedPosts({
+        sort: 'hot',
+        observer: options.username,
+        limit: Math.min(limit * 2, 100)
+      })
+      return {
+        posts: buildColdStartFeed(raw, {
+          ...options.coldStart,
+          session: options.session ?? options.coldStart?.session
+        }).slice(0, limit),
+        source: 'rpc-fallback'
+      }
+    }
+  }
 
   /**
    * Reranks raw `bridge.get_ranked_posts` or `condenser_api` posts client-side.
@@ -387,7 +496,7 @@ export class ClientFeedsAPI {
 
 /**
  * High-level Steem RPC client providing isolated instance-scoped configuration,
- * smart circuit breaking, and complete namespace APIs (database, broadcast, rc, memo, utils, authority).
+ * smart circuit breaking, and complete namespace APIs (database, broadcast, rc, memo, utils, authority, bridge, feeds).
  */
 export class Client {
   readonly database: DatabaseAPI
@@ -396,6 +505,7 @@ export class Client {
   readonly memo: ClientMemoAPI
   readonly utils: ClientUtilsAPI
   readonly authority: ClientAuthorityAPI
+  readonly bridge: BridgeAPI
   readonly feeds: ClientFeedsAPI
   readonly nodeHealth: NodeHealthTracker
 
@@ -404,6 +514,8 @@ export class Client {
   retry: number
   chainId?: string
   addressPrefix?: string
+  indexerUrl?: string
+  indexerTimeout: number
 
   constructor(address?: string | string[], options: ClientOptions = {}) {
     if (address && (!Array.isArray(address) || address.length > 0)) {
@@ -415,6 +527,8 @@ export class Client {
     this.retry = options.retry ?? config.retry
     this.chainId = options.chainId
     this.addressPrefix = options.addressPrefix
+    this.indexerUrl = options.indexerUrl?.replace(/\/+$/, '')
+    this.indexerTimeout = options.indexerTimeout ?? 1500
     this.nodeHealth = new NodeHealthTracker()
 
     this.database = new DatabaseAPI(this)
@@ -423,6 +537,7 @@ export class Client {
     this.memo = new ClientMemoAPI(this)
     this.utils = new ClientUtilsAPI(this)
     this.authority = new ClientAuthorityAPI(this)
+    this.bridge = new BridgeAPI(this)
     this.feeds = new ClientFeedsAPI(this)
   }
 
@@ -435,7 +550,9 @@ export class Client {
       chainId: this.chainId ?? config.chain_id,
       nodes: [...this.nodes],
       timeout: this.timeout,
-      retry: this.retry
+      retry: this.retry,
+      indexerUrl: this.indexerUrl,
+      indexerTimeout: this.indexerTimeout
     }
   }
 
@@ -501,9 +618,10 @@ export class Client {
 
   /**
    * Creates a new Transaction bound to this client's configuration (chainId, nodes, timeout, retry).
+   * Populate chain headers and operations via `await tx.create(operations)` or `await tx.addOperation(...)`.
    */
-  createTransaction(operations?: Operation[], options?: TransactionOptions): Transaction {
-    const tx = new Transaction({
+  createTransaction(options?: TransactionOptions): Transaction {
+    return new Transaction({
       chainId: this.chainId,
       nodes: this.nodes,
       timeout: this.timeout,
@@ -512,19 +630,6 @@ export class Client {
       addressPrefix: this.addressPrefix,
       ...options
     })
-    if (operations && operations.length > 0) {
-      tx.transaction = {
-        expiration: new Date(Date.now() + (options?.expiration ?? 60_000))
-          .toISOString()
-          .slice(0, -5),
-        extensions: [],
-        operations,
-        ref_block_num: 0,
-        ref_block_prefix: 0,
-        signatures: []
-      }
-    }
-    return tx
   }
 
   /**

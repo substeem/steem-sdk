@@ -9,7 +9,6 @@ let callIdCounter = 1
 
 export class RPCError extends SteemRPCError {
   public override readonly name = 'RPCError'
-  public stack: undefined = undefined
   public data?: any
 
   constructor(rpcError: {

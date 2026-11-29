@@ -12,6 +12,14 @@ export {
   type ClientConfig
 } from './Client.js'
 export {
+  BridgeAPI,
+  type BridgeSort,
+  type AccountPostSort,
+  type RankedPostsParams,
+  type AccountPostsParams,
+  type ListCommunitiesParams
+} from './helpers/bridge.js'
+export {
   NodeHealthTracker,
   defaultNodeHealthTracker,
   type NodeStats,

@@ -1,6 +1,7 @@
 import { SteemValidationError } from '../errors.js'
 import { callRPC } from '../helpers/call.js'
 import { chainTime, formatReputation, parseAsset } from '../helpers/chainMath.js'
+import { parsePostMetadata } from '../helpers/metadata.js'
 import type { Account, ExtendedAccount } from '../types.js'
 import type {
   FeedRPCClient,
@@ -37,26 +38,7 @@ function tryParseAssetAmount(asset: unknown): number {
 }
 
 function parseJsonMetadataTags(raw: unknown): string[] {
-  let obj: unknown = raw
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim()
-    if (!trimmed) return []
-    try {
-      obj = JSON.parse(trimmed)
-    } catch {
-      return []
-    }
-  }
-  if (!obj || typeof obj !== 'object') return []
-  const tags = (obj as { tags?: unknown }).tags
-  if (!Array.isArray(tags)) return []
-  const out: string[] = []
-  for (const tag of tags) {
-    if (typeof tag !== 'string') continue
-    const clean = tag.trim().toLowerCase().replace(/^#/, '')
-    if (clean && !out.includes(clean)) out.push(clean)
-  }
-  return out
+  return parsePostMetadata({ json_metadata: raw as string | Record<string, any> }).tags
 }
 
 function addWeight(map: Record<string, number>, key: string, delta: number): void {
@@ -357,6 +339,8 @@ export async function hydrateUserSignals(
           reblogsCount++
           if (author !== cleanUser) {
             addWeight(authorAffinities, author, 1.5)
+            const ts = Math.floor((chainTime(entry.timestamp) || 0) / 1000)
+            positiveTargets.push({ author, permlink, weight: 2.0, ts })
           }
           interactedSet.add(`@${author}/${permlink}`)
           interactions.push({
@@ -415,7 +399,7 @@ export async function hydrateUserSignals(
           negativeTargets.push({
             author: v.author,
             permlink: v.permlink,
-            weight: Math.round((v.weight / 10000) * 1.5 * 1000) / 1000,
+            weight: Math.round(delta * 1.5 * 1000) / 1000,
             ts
           })
         }

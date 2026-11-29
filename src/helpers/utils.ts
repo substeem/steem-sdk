@@ -1,6 +1,5 @@
 import { Serializer } from './serializer.js'
 import { ByteBuffer } from './ByteBuffer.js'
-import { PublicKey } from './PublicKey.js'
 import { Asset } from './Asset.js'
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js'
 import { callRPC } from './call.js'
@@ -269,6 +268,21 @@ export const commentOptions = (
   const extensions: any[] = options.extensions ? [...options.extensions] : []
 
   if (options.beneficiaries && options.beneficiaries.length > 0) {
+    const seen = new Set<string>()
+    let totalWeight = 0
+    for (const b of options.beneficiaries) {
+      if (seen.has(b.account)) {
+        throw new Error(`Duplicate beneficiary account: '${b.account}'`)
+      }
+      seen.add(b.account)
+      if (!Number.isInteger(b.weight) || b.weight <= 0) {
+        throw new Error(`Beneficiary weight for '${b.account}' must be a positive integer`)
+      }
+      totalWeight += b.weight
+    }
+    if (totalWeight > 10000) {
+      throw new Error(`Total beneficiary weight (${totalWeight}) cannot exceed 10000 (100%)`)
+    }
     const sortedBeneficiaries: Beneficiary[] = [...options.beneficiaries].sort((a, b) =>
       a.account < b.account ? -1 : a.account > b.account ? 1 : 0
     )

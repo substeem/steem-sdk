@@ -58,6 +58,9 @@ export const grantAccountAuthority = (
   authorizedAccount: string,
   weight: number = 1
 ): ['account_update2', AccountUpdate2Operation] => {
+  if (!Number.isInteger(weight) || weight <= 0 || weight > 65535) {
+    throw new Error(`Authority weight must be an integer between 1 and 65535 (got ${weight})`)
+  }
   const currentAuth = account[role]
   const currentAccountAuths: [string, number][] = currentAuth?.account_auths
     ? [...currentAuth.account_auths]

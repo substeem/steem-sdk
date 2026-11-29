@@ -1,4 +1,5 @@
 import { chainTime, parseAsset } from '../helpers/chainMath.js'
+import { parsePostMetadata } from '../helpers/metadata.js'
 import { summarizeSessionPayload } from './session.js'
 import type {
   ColdStartFeedOptions,
@@ -18,10 +19,6 @@ const DEFAULT_RSHARES_PER_SP = 5_000_000
 const DEFAULT_AUTHOR_DECAY = 0.5
 const DEFAULT_PERSONALIZATION_WEIGHT = 1.5
 
-function normalizeTag(tag: string): string {
-  return tag.trim().toLowerCase().replace(/^#/, '')
-}
-
 function postId(post: Pick<FeedPost, 'author' | 'permlink'>): string {
   return `@${String(post.author || '').toLowerCase()}/${String(post.permlink || '')}`
 }
@@ -31,36 +28,7 @@ function postId(post: Pick<FeedPost, 'author' | 'permlink'>): string {
  * (object `json_metadata`) or `condenser_api` (JSON string `json_metadata`).
  */
 export function extractPostTags(post: FeedPost): string[] {
-  const tags: string[] = []
-  const add = (raw: unknown) => {
-    if (typeof raw !== 'string') return
-    const clean = normalizeTag(raw)
-    if (clean && !tags.includes(clean)) tags.push(clean)
-  }
-
-  add(post.category)
-
-  let meta: unknown = post.json_metadata
-  if (typeof meta === 'string') {
-    const trimmed = meta.trim()
-    if (trimmed) {
-      try {
-        meta = JSON.parse(trimmed)
-      } catch {
-        meta = null
-      }
-    } else {
-      meta = null
-    }
-  }
-
-  if (meta && typeof meta === 'object' && Array.isArray((meta as { tags?: unknown }).tags)) {
-    for (const t of (meta as { tags: unknown[] }).tags) {
-      add(t)
-    }
-  }
-
-  return tags
+  return parsePostMetadata(post).tags
 }
 
 function resolvePayoutAmount(post: FeedPost): number {

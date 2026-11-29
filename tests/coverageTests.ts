@@ -1302,26 +1302,28 @@ export const coverageTests = async () => {
   })
 
   await runTest('DateSerializer handles Date objects and timezone offsets', async () => {
-    const tx1 = createTransaction([
-      [
-        'limit_order_cancel',
-        { owner: 'alice', orderid: 1 }
-      ]
-    ])
+    const tx1 = createTransaction()
     const d = new Date('2026-11-22T12:00:00Z')
-    tx1.transaction!.operations = [
-      [
-        'limit_order_create',
-        {
-          owner: 'alice',
-          orderid: 1,
-          amount_to_sell: '1.000 STEEM',
-          min_to_receive: '1.000 SBD',
-          fill_or_kill: false,
-          expiration: d
-        }
+    tx1.transaction = {
+      ref_block_num: 1234,
+      ref_block_prefix: 5678,
+      expiration: '2026-11-22T12:00:00',
+      extensions: [],
+      signatures: [],
+      operations: [
+        [
+          'limit_order_create',
+          {
+            owner: 'alice',
+            orderid: 1,
+            amount_to_sell: '1.000 STEEM',
+            min_to_receive: '1.000 SBD',
+            fill_or_kill: false,
+            expiration: d
+          }
+        ]
       ]
-    ]
+    }
     const digestFromDate = tx1.digest().txId
 
     tx1.transaction!.operations = [
@@ -1392,19 +1394,49 @@ export const coverageTests = async () => {
   })
 
   await runTest('Transaction invalidates stale txId on addOperation and Client propagates nodeHealth', async () => {
-    const tx = createTransaction([
-      ['vote', { voter: 'alice', author: 'bob', permlink: 'p1', weight: 100 }]
-    ])
+    const tx = createTransaction()
+    tx.transaction = {
+      ref_block_num: 1234,
+      ref_block_prefix: 5678,
+      expiration: '2026-11-22T12:00:00',
+      extensions: [],
+      signatures: [],
+      operations: [['vote', { voter: 'alice', author: 'bob', permlink: 'p1', weight: 100 }]]
+    }
     const initialTxId = tx.digest().txId
     await tx.addOperation('vote', { voter: 'alice', author: 'bob', permlink: 'p2', weight: 100 })
     const updatedTxId = tx.digest().txId
 
     const client = new Client('https://api.steemit.com', { addressPrefix: 'TST' })
     const clientTx = client.createTransaction()
+
+    // Check weight & beneficiary validation + formatReputation NaN guard
+    let badAuthWeightThrew = false
+    try {
+      authority.grantAccountAuthority({ name: 'alice' } as any, 'posting', 'substeem.app', 0)
+    } catch {
+      badAuthWeightThrew = true
+    }
+
+    let badBeneficiariesThrew = false
+    try {
+      utils.commentOptions('alice', 'p1', {
+        beneficiaries: [
+          { account: 'bob', weight: 6000 },
+          { account: 'carol', weight: 5000 }
+        ]
+      })
+    } catch {
+      badBeneficiariesThrew = true
+    }
+
     return (
       initialTxId !== updatedTxId &&
       clientTx.nodeHealth === client.nodeHealth &&
-      clientTx.addressPrefix === 'TST'
+      clientTx.addressPrefix === 'TST' &&
+      badAuthWeightThrew &&
+      badBeneficiariesThrew &&
+      utils.formatReputation('not-a-number') === 25
     )
   })
 
