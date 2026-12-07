@@ -172,6 +172,63 @@ await signer.broadcast([ops.vote('alice', posts[0].author, posts[0].permlink, 10
 
 ---
 
+## SteemForge Bonding Curve (`@substeem/steem-sdk/forge`)
+
+`@substeem/steem-sdk/forge` is a zero-dependency, deterministic Layer-1 token launchpad and constant-product bonding curve SDK for the Steem blockchain. Any Steem frontend, wallet, or community app can launch tokens, quote exact integer curve prices, broadcast atomic buy-and-burn transactions via Steem Keychain, and run a consensus-verifiable block indexer using the same pure TypeScript primitives.
+
+### Key Properties
+* **Zero Floating-Point Drift:** All math uses native `BigInt`. STEEM uses exact on-chain **millisteem** (`1000n` = `1.000 STEEM`), and tokens use `6` decimals (`TOKEN_PRECISION = 1000000n`).
+* **Verifiable On-Chain Burn:** Buy transactions split atomically into two Layer-1 transfers inside a single Steem transaction (net liquidity to `steemforge.pool` and `1%` burn directly to `@null`).
+* **Deterministic Layer-2 Consensus:** Every indexer running `applyForgeTransaction` over the same irreversible Steem blocks arrives at byte-identical balances and identical Web Crypto SHA-256 state hashes (`computeForgeStateHash`).
+* **Shared or Isolated Liquidity:** Connect to the global `steemforge` namespace out of the box, or pass a custom `ForgeProtocolConfig` to operate your own independent pool and protocol ID.
+* **Cross-Runtime & SSR-Safe:** Works in Node.js 20+, Bun, Deno, Cloudflare Workers, and browsers with zero `Buffer` or `node:crypto` imports.
+
+### Subpath Import
+
+Import from the dedicated subpath to keep frontend bundles tree-shaken:
+
+```ts
+import {
+  CPMM_V1_PRESET,
+  DEFAULT_FORGE_CONFIG,
+  applySlippage,
+  broadcastForgeOpsWithKeychain,
+  buildBuyOps,
+  buildLaunchOp,
+  buildSellOp,
+  createInitialCurveState,
+  quoteBuy,
+  quoteSell,
+  steemToMillisteem
+} from '@substeem/steem-sdk/forge'
+```
+
+### Default Protocol Parameters (`cpmm_v1`)
+
+| Parameter | Default Value | Description |
+| --- | --- | --- |
+| `protocol` | `'steemforge'` | `custom_json` ID and transfer memo protocol tag |
+| `poolAccount` | `'steemforge.pool'` | Steem escrow account holding real STEEM curve reserves |
+| `burnAccount` | `'null'` | Steem burn account receiving the atomic `1%` buy/sell burn |
+| `initialVirtualSteem` | `1500000n` (`1500.000 STEEM`) | Starting virtual STEEM depth |
+| `initialVirtualTokens` | `1073000000000000n` (`1073000000` tokens) | Starting virtual token reserve |
+| `curveTokens` | `800000000000000n` (`800000000` tokens) | Tokens sold along the bonding curve before graduation |
+| `lpSupply` | `200000000000000n` (`200000000` tokens) | Tokens reserved for post-graduation liquidity |
+| `burnBps` | `100` (`1.00%`) | Burn rate rounded up via `divCeil` |
+
+### Layer-1 Operation Summary
+
+| Action | Steem Op | Authority | Builder Function |
+| --- | --- | --- | --- |
+| Launch Token | `custom_json` (`steemforge`) | Posting | `buildLaunchOp` |
+| Buy Tokens | 2x `transfer` (`pool` + `null`) | Active (atomic) | `buildBuyOps` |
+| Sell Tokens | `custom_json` (`steemforge`) | Active | `buildSellOp` |
+| P2P Transfer | `custom_json` (`steemforge`) | Active | `buildTransferOp` |
+
+See [docs/FORGE_QUICKSTART.md](docs/FORGE_QUICKSTART.md) for a complete frontend + backend integration guide and [docs/PROTOCOL_SPEC.md](docs/PROTOCOL_SPEC.md) for exact formulas and golden test vectors.
+
+---
+
 ## Building
 
 ```bash
