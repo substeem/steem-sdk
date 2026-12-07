@@ -12,18 +12,31 @@ export const DEFAULT_RC_SAFETY_MARGIN_BPS = 1000
 /** Default base transaction envelope overhead in bytes for a comment transaction. */
 export const DEFAULT_COMMENT_BASE_TX_BYTES = 260
 
+/** Default base transaction envelope overhead in bytes for a vote transaction. */
+export const DEFAULT_VOTE_BASE_TX_BYTES = 190
+
+/** Default base transaction envelope overhead in bytes for a transfer transaction. */
+export const DEFAULT_TRANSFER_BASE_TX_BYTES = 150
+
+/** Default base transaction envelope overhead in bytes for a custom_json transaction. */
+export const DEFAULT_CUSTOM_JSON_BASE_TX_BYTES = 160
+
 const BPS_DENOMINATOR = 10_000n
 
 const DEFAULT_STATE_SIZE_INFO = {
   comment_object_base_size: 2_010_000,
   comment_object_permlink_char_size: 10_000,
   comment_object_parent_permlink_char_size: 20_000,
+  comment_vote_object_base_size: 24_675,
   transaction_object_base_size: 6_090,
   transaction_object_byte_size: 174
 } as const
 
 const DEFAULT_EXEC_SIZE_INFO = {
-  comment_operation_exec_time: 114_100
+  comment_operation_exec_time: 114_100,
+  vote_operation_exec_time: 26_500,
+  transfer_operation_exec_time: 9_600,
+  custom_json_operation_exec_time: 11_400
 } as const
 
 export interface RcPriceCurveParams {
@@ -96,6 +109,34 @@ export interface ReplyCapacityEstimate {
   canReplyNow: boolean
   canEverAffordReply: boolean
   secondsUntilNextReply: number
+}
+
+export interface ActionCapacityEstimate {
+  currentMana: bigint
+  maxRc: bigint
+  rcPercent: number
+  actionCost: bigint
+  actionsRemaining: number
+  canActNow: boolean
+  canEverAffordAction: boolean
+  secondsUntilNextAction: number
+}
+
+export interface VoteDimensions {
+  permlinkBytes?: number
+  baseTxBytes?: number
+}
+
+export interface TransferDimensions {
+  memoBytes: number
+  baseTxBytes?: number
+}
+
+export interface CustomJsonDimensions {
+  jsonBytes: number
+  idBytes?: number
+  authCount?: number
+  baseTxBytes?: number
 }
 
 function toBigIntStrict(value: string | number | bigint, label: string): bigint {
@@ -260,6 +301,79 @@ function readSizeParam(
   return toBigIntStrict(val, key)
 }
 
+function computeBufferedOperationCost(
+  rcContext: RcEstimationContext,
+  txBytes: number,
+  stateObjectBytes: (stateInfo: Record<string, string | number | undefined> | undefined) => bigint,
+  execTimeKey: keyof typeof DEFAULT_EXEC_SIZE_INFO,
+  safetyMarginBps: number
+): bigint {
+  if (!Number.isFinite(safetyMarginBps) || safetyMarginBps < 0) {
+    throw new SteemValidationError('safetyMarginBps must be >= 0', { field: 'safetyMarginBps' })
+  }
+
+  const normalizedTxBytes = Math.max(0, Math.floor(txBytes))
+  const { resourceParams, resourcePool, totalVestingShares } = rcContext
+  const rp = resourceParams.resource_params
+  const pool = resourcePool.resource_pool
+
+  if (!rp?.resource_history_bytes || !rp?.resource_state_bytes || !rp?.resource_execution_time) {
+    throw new SteemValidationError('Missing required resource_params entries', {
+      field: 'resourceParams'
+    })
+  }
+  if (
+    !pool?.resource_history_bytes ||
+    !pool?.resource_state_bytes ||
+    !pool?.resource_execution_time
+  ) {
+    throw new SteemValidationError('Missing required resource_pool entries', {
+      field: 'resourcePool'
+    })
+  }
+
+  const stateInfo = resourceParams.size_info?.resource_state_bytes
+  const execInfo = resourceParams.size_info?.resource_execution_time
+
+  const stateUsage =
+    stateObjectBytes(stateInfo) +
+    readSizeParam(
+      stateInfo,
+      'transaction_object_base_size',
+      DEFAULT_STATE_SIZE_INFO.transaction_object_base_size
+    ) +
+    readSizeParam(
+      stateInfo,
+      'transaction_object_byte_size',
+      DEFAULT_STATE_SIZE_INFO.transaction_object_byte_size
+    ) *
+      BigInt(normalizedTxBytes)
+
+  const execUsage = readSizeParam(execInfo, execTimeKey, DEFAULT_EXEC_SIZE_INFO[execTimeKey])
+
+  const historyCost = computeResourceCost(
+    rp.resource_history_bytes,
+    pool.resource_history_bytes,
+    normalizedTxBytes,
+    totalVestingShares
+  )
+  const stateCost = computeResourceCost(
+    rp.resource_state_bytes,
+    pool.resource_state_bytes,
+    stateUsage,
+    totalVestingShares
+  )
+  const execCost = computeResourceCost(
+    rp.resource_execution_time,
+    pool.resource_execution_time,
+    execUsage,
+    totalVestingShares
+  )
+
+  const rawCost = historyCost + stateCost + execCost
+  return (rawCost * (BPS_DENOMINATOR + BigInt(Math.round(safetyMarginBps)))) / BPS_DENOMINATOR
+}
+
 /**
  * Estimates the buffered RC cost of broadcasting a Steem `comment` / reply operation using
  * live resource curve parameters, pool levels, and transaction/state footprint.
@@ -269,10 +383,6 @@ export function estimateCommentCost(
   draftByteLength: number | CommentDimensions = 500,
   safetyMarginBps: number = DEFAULT_RC_SAFETY_MARGIN_BPS
 ): bigint {
-  if (!Number.isFinite(safetyMarginBps) || safetyMarginBps < 0) {
-    throw new SteemValidationError('safetyMarginBps must be >= 0', { field: 'safetyMarginBps' })
-  }
-
   const dims: Required<CommentDimensions> =
     typeof draftByteLength === 'number'
       ? {
@@ -300,85 +410,157 @@ export function estimateCommentCost(
     dims.parentPermlinkBytes +
     dims.metadataBytes
 
-  const { resourceParams, resourcePool, totalVestingShares } = rcContext
-  const rp = resourceParams.resource_params
-  const pool = resourcePool.resource_pool
-
-  if (!rp?.resource_history_bytes || !rp?.resource_state_bytes || !rp?.resource_execution_time) {
-    throw new SteemValidationError('Missing required resource_params entries', {
-      field: 'resourceParams'
-    })
-  }
-  if (
-    !pool?.resource_history_bytes ||
-    !pool?.resource_state_bytes ||
-    !pool?.resource_execution_time
-  ) {
-    throw new SteemValidationError('Missing required resource_pool entries', {
-      field: 'resourcePool'
-    })
-  }
-
-  const stateInfo = resourceParams.size_info?.resource_state_bytes
-  const execInfo = resourceParams.size_info?.resource_execution_time
-
-  const stateUsage =
-    readSizeParam(
-      stateInfo,
-      'comment_object_base_size',
-      DEFAULT_STATE_SIZE_INFO.comment_object_base_size
-    ) +
-    readSizeParam(
-      stateInfo,
-      'comment_object_permlink_char_size',
-      DEFAULT_STATE_SIZE_INFO.comment_object_permlink_char_size
-    ) *
-      BigInt(dims.permlinkBytes) +
-    readSizeParam(
-      stateInfo,
-      'comment_object_parent_permlink_char_size',
-      DEFAULT_STATE_SIZE_INFO.comment_object_parent_permlink_char_size
-    ) *
-      BigInt(dims.parentPermlinkBytes) +
-    readSizeParam(
-      stateInfo,
-      'transaction_object_base_size',
-      DEFAULT_STATE_SIZE_INFO.transaction_object_base_size
-    ) +
-    readSizeParam(
-      stateInfo,
-      'transaction_object_byte_size',
-      DEFAULT_STATE_SIZE_INFO.transaction_object_byte_size
-    ) *
-      BigInt(totalTxBytes)
-
-  const execUsage = readSizeParam(
-    execInfo,
-    'comment_operation_exec_time',
-    DEFAULT_EXEC_SIZE_INFO.comment_operation_exec_time
-  )
-
-  const historyCost = computeResourceCost(
-    rp.resource_history_bytes,
-    pool.resource_history_bytes,
+  return computeBufferedOperationCost(
+    rcContext,
     totalTxBytes,
-    totalVestingShares
+    (stateInfo) =>
+      readSizeParam(
+        stateInfo,
+        'comment_object_base_size',
+        DEFAULT_STATE_SIZE_INFO.comment_object_base_size
+      ) +
+      readSizeParam(
+        stateInfo,
+        'comment_object_permlink_char_size',
+        DEFAULT_STATE_SIZE_INFO.comment_object_permlink_char_size
+      ) *
+        BigInt(dims.permlinkBytes) +
+      readSizeParam(
+        stateInfo,
+        'comment_object_parent_permlink_char_size',
+        DEFAULT_STATE_SIZE_INFO.comment_object_parent_permlink_char_size
+      ) *
+        BigInt(dims.parentPermlinkBytes),
+    'comment_operation_exec_time',
+    safetyMarginBps
   )
-  const stateCost = computeResourceCost(
-    rp.resource_state_bytes,
-    pool.resource_state_bytes,
-    stateUsage,
-    totalVestingShares
-  )
-  const execCost = computeResourceCost(
-    rp.resource_execution_time,
-    pool.resource_execution_time,
-    execUsage,
-    totalVestingShares
-  )
+}
 
-  const rawCost = historyCost + stateCost + execCost
-  return (rawCost * (BPS_DENOMINATOR + BigInt(Math.round(safetyMarginBps)))) / BPS_DENOMINATOR
+/**
+ * Estimates the buffered RC cost of broadcasting a Steem `vote` operation.
+ */
+export function estimateVoteCost(
+  rcContext: RcEstimationContext,
+  voteDimensions: number | VoteDimensions = DEFAULT_VOTE_BASE_TX_BYTES,
+  safetyMarginBps: number = DEFAULT_RC_SAFETY_MARGIN_BPS
+): bigint {
+  const totalTxBytes =
+    typeof voteDimensions === 'number'
+      ? Math.max(0, Math.floor(voteDimensions))
+      : Math.max(0, Math.floor(voteDimensions.baseTxBytes ?? DEFAULT_VOTE_BASE_TX_BYTES)) +
+        Math.max(0, Math.floor(voteDimensions.permlinkBytes ?? 0))
+
+  return computeBufferedOperationCost(
+    rcContext,
+    totalTxBytes,
+    (stateInfo) =>
+      readSizeParam(
+        stateInfo,
+        'comment_vote_object_base_size',
+        DEFAULT_STATE_SIZE_INFO.comment_vote_object_base_size
+      ),
+    'vote_operation_exec_time',
+    safetyMarginBps
+  )
+}
+
+/**
+ * Estimates the buffered RC cost of broadcasting a Steem `transfer` operation.
+ */
+export function estimateTransferCost(
+  rcContext: RcEstimationContext,
+  memoByteLength: number | TransferDimensions = 0,
+  safetyMarginBps: number = DEFAULT_RC_SAFETY_MARGIN_BPS
+): bigint {
+  const totalTxBytes =
+    typeof memoByteLength === 'number'
+      ? DEFAULT_TRANSFER_BASE_TX_BYTES + Math.max(0, Math.floor(memoByteLength))
+      : Math.max(0, Math.floor(memoByteLength.baseTxBytes ?? DEFAULT_TRANSFER_BASE_TX_BYTES)) +
+        Math.max(0, Math.floor(memoByteLength.memoBytes))
+
+  return computeBufferedOperationCost(
+    rcContext,
+    totalTxBytes,
+    () => 0n,
+    'transfer_operation_exec_time',
+    safetyMarginBps
+  )
+}
+
+/**
+ * Estimates the buffered RC cost of broadcasting a Steem `custom_json` operation.
+ */
+export function estimateCustomJsonCost(
+  rcContext: RcEstimationContext,
+  jsonByteLength: number | CustomJsonDimensions = 128,
+  safetyMarginBps: number = DEFAULT_RC_SAFETY_MARGIN_BPS
+): bigint {
+  const dims: Required<CustomJsonDimensions> =
+    typeof jsonByteLength === 'number'
+      ? {
+          jsonBytes: Math.max(0, Math.floor(jsonByteLength)),
+          idBytes: 16,
+          authCount: 1,
+          baseTxBytes: DEFAULT_CUSTOM_JSON_BASE_TX_BYTES
+        }
+      : {
+          jsonBytes: Math.max(0, Math.floor(jsonByteLength.jsonBytes)),
+          idBytes: Math.max(0, Math.floor(jsonByteLength.idBytes ?? 16)),
+          authCount: Math.max(1, Math.floor(jsonByteLength.authCount ?? 1)),
+          baseTxBytes: Math.max(
+            0,
+            Math.floor(jsonByteLength.baseTxBytes ?? DEFAULT_CUSTOM_JSON_BASE_TX_BYTES)
+          )
+        }
+
+  const extraAuthBytes = (dims.authCount - 1) * 16
+  const totalTxBytes = dims.baseTxBytes + dims.idBytes + dims.jsonBytes + extraAuthBytes
+
+  return computeBufferedOperationCost(
+    rcContext,
+    totalTxBytes,
+    () => 0n,
+    'custom_json_operation_exec_time',
+    safetyMarginBps
+  )
+}
+
+/**
+ * Evaluates live remaining capacity and ceiling refill ETA for any pre-calculated RC `actionCost`.
+ */
+export function estimateActionCapacity(
+  accountRc: RcAccountInput,
+  actionCost: bigint,
+  nowSec: number = Math.floor(Date.now() / 1000)
+): ActionCapacityEstimate {
+  const maxRc = toBigIntStrict(accountRc.max_rc, 'accountRc.max_rc')
+  const currentMana = computeCurrentRcMana(accountRc.rc_manabar, maxRc, nowSec)
+
+  const rcPercent =
+    maxRc > 0n ? Math.min(100, Math.max(0, Number((currentMana * 10_000n) / maxRc) / 100)) : 0
+
+  const canEverAffordAction = maxRc > 0n && actionCost > 0n && maxRc >= actionCost
+  const canActNow = canEverAffordAction && currentMana >= actionCost
+  const actionsRemaining = actionCost > 0n && maxRc > 0n ? Number(currentMana / actionCost) : 0
+
+  let secondsUntilNextAction = 0
+  if (!canEverAffordAction) {
+    secondsUntilNextAction = Infinity
+  } else if (!canActNow) {
+    const deficit = actionCost - currentMana
+    secondsUntilNextAction = Number((deficit * RC_REGEN_SECONDS + maxRc - 1n) / maxRc)
+  }
+
+  return {
+    currentMana,
+    maxRc,
+    rcPercent,
+    actionCost,
+    actionsRemaining,
+    canActNow,
+    canEverAffordAction,
+    secondsUntilNextAction
+  }
 }
 
 /**
@@ -391,35 +573,60 @@ export function estimateReplyCapacity(
   nowSec: number = Math.floor(Date.now() / 1000),
   safetyMarginBps: number = DEFAULT_RC_SAFETY_MARGIN_BPS
 ): ReplyCapacityEstimate {
-  const maxRc = toBigIntStrict(accountRc.max_rc, 'accountRc.max_rc')
-  const currentMana = computeCurrentRcMana(accountRc.rc_manabar, maxRc, nowSec)
   const replyCost = estimateCommentCost(rcContext, draftByteLength, safetyMarginBps)
-
-  const rcPercent =
-    maxRc > 0n ? Math.min(100, Math.max(0, Number((currentMana * 10_000n) / maxRc) / 100)) : 0
-
-  const canEverAffordReply = maxRc > 0n && replyCost > 0n && maxRc >= replyCost
-  const canReplyNow = canEverAffordReply && currentMana >= replyCost
-  const repliesRemaining = replyCost > 0n && maxRc > 0n ? Number(currentMana / replyCost) : 0
-
-  let secondsUntilNextReply = 0
-  if (!canEverAffordReply) {
-    secondsUntilNextReply = Infinity
-  } else if (!canReplyNow) {
-    const deficit = replyCost - currentMana
-    secondsUntilNextReply = Number((deficit * RC_REGEN_SECONDS + maxRc - 1n) / maxRc)
-  }
-
+  const cap = estimateActionCapacity(accountRc, replyCost, nowSec)
   return {
-    currentMana,
-    maxRc,
-    rcPercent,
-    replyCost,
-    repliesRemaining,
-    canReplyNow,
-    canEverAffordReply,
-    secondsUntilNextReply
+    currentMana: cap.currentMana,
+    maxRc: cap.maxRc,
+    rcPercent: cap.rcPercent,
+    replyCost: cap.actionCost,
+    repliesRemaining: cap.actionsRemaining,
+    canReplyNow: cap.canActNow,
+    canEverAffordReply: cap.canEverAffordAction,
+    secondsUntilNextReply: cap.secondsUntilNextAction
   }
+}
+
+/**
+ * Estimates live vote capacity and refill ETA in plain-language friendly numbers.
+ */
+export function estimateVoteCapacity(
+  accountRc: RcAccountInput,
+  rcContext: RcEstimationContext,
+  voteDimensions: number | VoteDimensions = DEFAULT_VOTE_BASE_TX_BYTES,
+  nowSec: number = Math.floor(Date.now() / 1000),
+  safetyMarginBps: number = DEFAULT_RC_SAFETY_MARGIN_BPS
+): ActionCapacityEstimate {
+  const cost = estimateVoteCost(rcContext, voteDimensions, safetyMarginBps)
+  return estimateActionCapacity(accountRc, cost, nowSec)
+}
+
+/**
+ * Estimates live transfer capacity and refill ETA in plain-language friendly numbers.
+ */
+export function estimateTransferCapacity(
+  accountRc: RcAccountInput,
+  rcContext: RcEstimationContext,
+  memoByteLength: number | TransferDimensions = 0,
+  nowSec: number = Math.floor(Date.now() / 1000),
+  safetyMarginBps: number = DEFAULT_RC_SAFETY_MARGIN_BPS
+): ActionCapacityEstimate {
+  const cost = estimateTransferCost(rcContext, memoByteLength, safetyMarginBps)
+  return estimateActionCapacity(accountRc, cost, nowSec)
+}
+
+/**
+ * Estimates live `custom_json` capacity and refill ETA in plain-language friendly numbers.
+ */
+export function estimateCustomJsonCapacity(
+  accountRc: RcAccountInput,
+  rcContext: RcEstimationContext,
+  jsonByteLength: number | CustomJsonDimensions = 128,
+  nowSec: number = Math.floor(Date.now() / 1000),
+  safetyMarginBps: number = DEFAULT_RC_SAFETY_MARGIN_BPS
+): ActionCapacityEstimate {
+  const cost = estimateCustomJsonCost(rcContext, jsonByteLength, safetyMarginBps)
+  return estimateActionCapacity(accountRc, cost, nowSec)
 }
 
 /**

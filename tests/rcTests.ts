@@ -5,7 +5,13 @@ import {
   computeCurrentRcMana,
   computeResourceCost,
   estimateCommentCost,
+  estimateCustomJsonCapacity,
+  estimateCustomJsonCost,
   estimateReplyCapacity,
+  estimateTransferCapacity,
+  estimateTransferCost,
+  estimateVoteCapacity,
+  estimateVoteCost,
   fetchAccountRcSnapshot,
   formatRcRefillEta,
   parseTotalVestingMicroVests,
@@ -258,6 +264,44 @@ export async function rcTests(): Promise<void> {
     assert.equal(counts.params, 1)
     assert.equal(counts.pool, 1)
     assert.equal(counts.dgp, 1)
+  })
+
+  await runTest('estimates vote, transfer, and custom_json RC costs & capacities cleanly', () => {
+    const now = 1_700_000_000
+    const commentCost = estimateCommentCost(SAMPLE_RC_CONTEXT, 200)
+    const voteCost = estimateVoteCost(SAMPLE_RC_CONTEXT)
+    const transferPlainCost = estimateTransferCost(SAMPLE_RC_CONTEXT, 0)
+    const transferMemoCost = estimateTransferCost(SAMPLE_RC_CONTEXT, 200)
+    const customJsonSmallCost = estimateCustomJsonCost(SAMPLE_RC_CONTEXT, 64)
+    const customJsonLargeCost = estimateCustomJsonCost(SAMPLE_RC_CONTEXT, 1024)
+
+    assert.ok(transferPlainCost > 0n && transferPlainCost < voteCost)
+    assert.ok(voteCost < commentCost)
+    assert.ok(transferMemoCost > transferPlainCost)
+    assert.ok(customJsonLargeCost > customJsonSmallCost)
+
+    const account = {
+      account: 'bob',
+      max_rc: voteCost * 25n,
+      rc_manabar: { current_mana: voteCost * 3n + 10n, last_update_time: now }
+    }
+    const voteCap = estimateVoteCapacity(account, SAMPLE_RC_CONTEXT, undefined, now)
+    assert.equal(voteCap.actionsRemaining, 3)
+    assert.equal(voteCap.canActNow, true)
+    assert.equal(voteCap.secondsUntilNextAction, 0)
+
+    const lowAccount = {
+      account: 'lowbob',
+      max_rc: transferPlainCost * 10n,
+      rc_manabar: { current_mana: transferPlainCost / 2n, last_update_time: now }
+    }
+    const transferCap = estimateTransferCapacity(lowAccount, SAMPLE_RC_CONTEXT, 0, now)
+    assert.equal(transferCap.canActNow, false)
+    assert.equal(transferCap.canEverAffordAction, true)
+    assert.ok(transferCap.secondsUntilNextAction > 0)
+
+    const cjCap = estimateCustomJsonCapacity(account, SAMPLE_RC_CONTEXT, 1024, now)
+    assert.equal(cjCap.actionCost, customJsonLargeCost)
   })
 
   console.log(`\nRC Tests: ${passedTests}/${totalTests} passed`)

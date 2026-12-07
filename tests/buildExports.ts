@@ -127,6 +127,31 @@ export const buildExportTests = async () => {
     return c1.realTokens === c2.realTokens && op1[0] === 'custom_json' && op2[0] === 'custom_json'
   })
 
+  await runTest('Subpath /rc exports reply, vote, transfer, and custom_json estimators', async () => {
+    const {
+      estimateReplyCapacity: cjsReply,
+      estimateVoteCost: cjsVote,
+      estimateTransferCost: cjsTransfer,
+      estimateCustomJsonCost: cjsCustomJson
+    } = require('../dist/rc.cjs')
+    const {
+      estimateReplyCapacity: esmReply,
+      estimateVoteCost: esmVote,
+      estimateTransferCost: esmTransfer,
+      estimateCustomJsonCost: esmCustomJson
+    } = await import('../dist/rc.mjs')
+    return (
+      typeof cjsReply === 'function' &&
+      typeof esmReply === 'function' &&
+      typeof cjsVote === 'function' &&
+      typeof esmVote === 'function' &&
+      typeof cjsTransfer === 'function' &&
+      typeof esmTransfer === 'function' &&
+      typeof cjsCustomJson === 'function' &&
+      typeof esmCustomJson === 'function'
+    )
+  })
+
   await runTest('Subpath /wallet exports KeychainSigner and LocalKeySigner', async () => {
     const { KeychainSigner: CjsKc, LocalKeySigner: CjsLocal } = require('../dist/wallet.cjs')
     const { KeychainSigner: EsmKc, LocalKeySigner: EsmLocal } = await import('../dist/wallet.mjs')

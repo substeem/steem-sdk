@@ -2,6 +2,12 @@
 
 All notable changes to `@substeem/steem-sdk` are documented in this file.
 
+## [1.9.0] - 2026-12-07
+
+### Added
+- Expanded `@substeem/steem-sdk/rc` with exact Steem `BigInt` cost & capacity estimators for votes (`estimateVoteCost`, `estimateVoteCapacity`), transfers (`estimateTransferCost`, `estimateTransferCapacity`), `custom_json` operations (`estimateCustomJsonCost`, `estimateCustomJsonCapacity`), and generic `estimateActionCapacity`.
+- Added unit and subpath export coverage for the new RC action estimators in `tests/rcTests.ts` and `tests/buildExports.ts`, and updated `README.md`.
+
 ## [1.8.1] - 2026-12-07
 
 ### Documentation & Tooling

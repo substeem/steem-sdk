@@ -170,10 +170,13 @@ const signer = new KeychainSigner('alice')
 await signer.broadcast([ops.vote('alice', posts[0].author, posts[0].permlink, 100)])
 ```
 
-### 9. Live Resource Credits (RC) Reply Capacity (`@substeem/steem-sdk/rc`)
+### 9. Live Resource Credits (RC) Capacity (`@substeem/steem-sdk/rc`)
 ```typescript
 import {
+  estimateCustomJsonCapacity,
   estimateReplyCapacity,
+  estimateTransferCapacity,
+  estimateVoteCapacity,
   fetchAccountRcSnapshot,
   formatRcRefillEta
 } from '@substeem/steem-sdk/rc'
@@ -181,16 +184,21 @@ import {
 // Fetch account RC manabar + live network RC curve/pool (params cached statically, pool 60s TTL)
 const snapshot = await fetchAccountRcSnapshot('alice')
 
-// Recalculate locally with zero extra RPC calls as the user types
+// Recalculate locally with zero extra RPC calls for replies, votes, transfers, and custom_json
 const draftBytes = new TextEncoder().encode('Great post! Thanks for sharing.').length
-const capacity = estimateReplyCapacity(snapshot.account, snapshot.context, draftBytes)
+const replyCap = estimateReplyCapacity(snapshot.account, snapshot.context, draftBytes)
+const voteCap = estimateVoteCapacity(snapshot.account, snapshot.context)
+const transferCap = estimateTransferCapacity(snapshot.account, snapshot.context, 32)
+const customJsonCap = estimateCustomJsonCapacity(snapshot.account, snapshot.context, 180)
 
-if (!capacity.canEverAffordReply) {
+if (!replyCap.canEverAffordReply) {
   console.log('Draft exceeds account max RC — shorten it or add Steem Power')
-} else if (!capacity.canReplyNow) {
-  console.log(`Low RC: refills for 1 reply in ~${formatRcRefillEta(capacity.secondsUntilNextReply)}`)
+} else if (!replyCap.canReplyNow) {
+  console.log(`Low RC: refills for 1 reply in ~${formatRcRefillEta(replyCap.secondsUntilNextReply)}`)
 } else {
-  console.log(`Ready (~${capacity.repliesRemaining} replies remaining)`)
+  console.log(
+    `Ready (~${replyCap.repliesRemaining} replies, ~${voteCap.actionsRemaining} votes, ~${transferCap.actionsRemaining} transfers, ~${customJsonCap.actionsRemaining} custom_json)`
+  )
 }
 ```
 
