@@ -3,3 +3,8 @@ dist
 ./test.ts
 .codex
 .vscode
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.claude
+.gemini
