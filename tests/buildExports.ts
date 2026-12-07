@@ -157,6 +157,8 @@ export const buildExportTests = async () => {
       'feeds.cjs',
       'forge.mjs',
       'forge.cjs',
+      'rc.mjs',
+      'rc.cjs',
       'wallet.mjs',
       'wallet.cjs'
     ]
@@ -195,7 +197,7 @@ export const buildExportTests = async () => {
   await runTest('package.json exports include dual types for all subpaths', () => {
     const pkg = JSON.parse(readFileSync(join(distDir, '../package.json'), 'utf8'))
     const exp = pkg.exports
-    const subpaths = ['.', './crypto', './math', './rpc', './errors', './feeds', './forge', './wallet']
+    const subpaths = ['.', './crypto', './math', './rpc', './errors', './feeds', './forge', './rc', './wallet']
     for (const sub of subpaths) {
       if (!exp[sub]?.import?.types || !exp[sub]?.require?.types) {
         return false

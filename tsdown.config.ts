@@ -9,6 +9,7 @@ export default defineConfig({
     errors: 'src/errors.ts',
     feeds: 'src/feeds.ts',
     forge: 'src/forge.ts',
+    rc: 'src/rc.ts',
     wallet: 'src/wallet.ts'
   },
   format: ['esm', 'cjs'],

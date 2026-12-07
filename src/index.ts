@@ -39,6 +39,7 @@ export {
   type RCManabar,
   type RCManaResult
 } from './helpers/rc.js'
+export * from './rc/index.js'
 export { call, callRPC, callRPCBatch, callREST, callWithQuorum, RPCError } from './helpers/call.js'
 export {
   Client,

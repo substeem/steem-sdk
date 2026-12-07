@@ -25,3 +25,4 @@ export {
   type RCOptions,
   type GetRCManaOptions
 } from './helpers/rc.js'
+export * from './rc/math.js'
