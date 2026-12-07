@@ -153,3 +153,29 @@ Mathematical identity: for every integer `total >= 1`, `B = divCeil(total * burn
 - **Exact Solvency Invariant:** Across any sequence of valid/rejected deposits, swaps, and graduations:
   $$\sum \text{realSteemReserve} + \sum \text{queuedSteemPayoutsAndRefunds} = \sum \text{validAndRefundedPoolDeposits}$$
 - **Canonical State Hash:** `serializeForgeLedger(state)` sorts `tokens` and non-zero `balances` lexicographically and stringifies all `BigInt` fields as decimal strings. `computeForgeStateHash(state)` hashes UTF-8 canonical JSON with Web Crypto `SHA-256` into a 64-char lowercase hex digest.
+
+## 10. Post-Graduation In-Protocol AMM (`amm_v1`)
+
+Once a curve graduates (`realSteem >= graduationSteem` or `realTokens === 0n`), `applyForgeTransaction` automatically runs `migrateCurveToAmm(curve, lpSupply)` and switches the token to `phase: 'amm'`.
+
+### 10.1 Preset Parameters (`AMM_V1_PRESET`)
+| Parameter | Default Value | Description |
+| :--- | :--- | :--- |
+| `migrationBurnBps` | `175` (`1.75%`) | One-time graduation STEEM burn to `@null` for spot-price continuity |
+| `lpFeeBps` | `30` (`0.30%`) | Swap fee retained inside AMM reserves for LPs |
+| `burnBps` | `20` (`0.20%`) | Ongoing deflationary STEEM burn to `@null` on every AMM buy & sell |
+| `minSteemSwap` | `10n` (`0.010 STEEM`) | Minimum swap threshold in millisteem to prevent dust rounding |
+| `minLiquidityBurn` | `1000n` | Minimum initial LP shares (`floor(sqrt(reserveSteem * reserveTokens))`) locked forever to `@null` |
+
+### 10.2 Graduation Migration (`migrateCurveToAmm`)
+1. `migrationBurnSteem = divCeil(curve.realSteem * 175n, 10000n)` (queued to `burnAccount`)
+2. `ammReserveSteem = curve.realSteem - migrationBurnSteem`
+3. `idealAmmTokens = (ammReserveSteem * curve.virtualTokens) / curve.virtualSteem`
+4. `availableTokens = curve.realTokens + lpSupply`; `ammReserveTokens = min(idealAmmTokens, availableTokens)`
+5. Unallocated surplus `burnedUnallocatedTokens = availableTokens - ammReserveTokens` is permanently burned.
+6. Initial LP supply `initialLpShares = bigIntSqrt(ammReserveSteem * ammReserveTokens)` is minted directly to `burnAccount` (`'null'`) as `lockedLpShares`.
+
+### 10.3 AMM Swaps & Liquidity Operations
+- **AMM Buy (`quoteAmmBuy`):** Splits `burnMillis = divCeil(grossSteemIn * burnBps, 10000n)` (`@null`), `poolDepositMillis = grossSteemIn - burnMillis`, retains `lpFeeMillis = divCeil(poolDepositMillis * lpFeeBps, 10000n)` inside `reserveSteem`, and swaps `effectiveSteemIn = poolDepositMillis - lpFeeMillis` via `nextTokens = divCeil(k, reserveSteem + effectiveSteemIn)`. Broadcast with `buildBuyOps(buyer, { ..., phase: 'amm' })` using `20` bps burn.
+- **AMM Sell (`quoteAmmSell`):** Takes `lpFeeTokens = divCeil(tokensIn * lpFeeBps, 10000n)` inside `reserveTokens`, computes `nextSteemReserve = divCeil(k, reserveTokens + effectiveTokensIn)`, and splits `burnMillis = divCeil(grossSteemOut * burnBps, 10000n)` from `grossSteemOut`. Broadcast with `buildSellOp`.
+- **Add / Remove / Transfer LP:** Managed proportionally via `quoteLpAdd` / `quoteLpRemove` and Layer-1 operations `buildLpAddOp` (active transfer to pool + `{ op: 'lp_add' }`), `buildLpRemoveOp` (active `custom_json` `{ op: 'lp_remove' }`), and `buildLpTransferOp` (active `custom_json` `{ op: 'lp_transfer' }`). Shares held by `@null` are permanently non-withdrawable.

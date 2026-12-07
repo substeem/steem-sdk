@@ -170,6 +170,30 @@ const signer = new KeychainSigner('alice')
 await signer.broadcast([ops.vote('alice', posts[0].author, posts[0].permlink, 100)])
 ```
 
+### 9. Live Resource Credits (RC) Reply Capacity (`@substeem/steem-sdk/rc`)
+```typescript
+import {
+  estimateReplyCapacity,
+  fetchAccountRcSnapshot,
+  formatRcRefillEta
+} from '@substeem/steem-sdk/rc'
+
+// Fetch account RC manabar + live network RC curve/pool (params cached statically, pool 60s TTL)
+const snapshot = await fetchAccountRcSnapshot('alice')
+
+// Recalculate locally with zero extra RPC calls as the user types
+const draftBytes = new TextEncoder().encode('Great post! Thanks for sharing.').length
+const capacity = estimateReplyCapacity(snapshot.account, snapshot.context, draftBytes)
+
+if (!capacity.canEverAffordReply) {
+  console.log('Draft exceeds account max RC — shorten it or add Steem Power')
+} else if (!capacity.canReplyNow) {
+  console.log(`Low RC: refills for 1 reply in ~${formatRcRefillEta(capacity.secondsUntilNextReply)}`)
+} else {
+  console.log(`Ready (~${capacity.repliesRemaining} replies remaining)`)
+}
+```
+
 ---
 
 ## SteemForge Bonding Curve (`@substeem/steem-sdk/forge`)
