@@ -1462,6 +1462,131 @@ export const coverageTests = async () => {
     return costOk && badPrefixRejected && nonStringMemoRejected
   })
 
+  await runTest('formatReputation handles Bridge floats, raw condenser strings, and zero safely', () => {
+    return (
+      utils.formatReputation(0) === 25 &&
+      utils.formatReputation('0') === 25 &&
+      utils.formatReputation('500') === 25 &&
+      utils.formatReputation(77.96) === 77.96 &&
+      utils.formatReputation(65) === 65 &&
+      utils.formatReputation(-5.2) === -5.2 &&
+      Math.floor(utils.formatReputation('79470587263453')) === 69
+    )
+  })
+
+  await runTest('PrivateKey.fromString supports both 51-char Steem WIF and 52-char compressed WIF', () => {
+    const k51 = PrivateKey.fromString('5HqcWhyRCs4RfJKaaXGQRodiBVmF87yoG49c4ndeiAgQnWFudFt')
+    const k52 = PrivateKey.fromString('KwTNVQ9B4wXUfnTF6e1EQkTHJwbzeFGYyK7NdopxuJjQYvQkAxtA')
+    return (
+      k51.createPublic().toString() === 'STM5X6fEkJKeAySNZyyzirq9ZtzKbRX53msb7oGijnEUSeCfgmrcJ' &&
+      k52.createPublic().toString() === 'STM63hZRKM9e9oFFnEJytVfAqxPMRU4s8dtNgLaq2BTEhsYHUxexe'
+    )
+  })
+
+  await runTest('callRPC fails over on -32603 but aborts on Assert Exception and broadcasts', async () => {
+    const origFetch = globalThis.fetch
+    let nodeCalls: string[] = []
+    const mockFetch = async (input: any, init: any) => {
+      const url = String(input)
+      const body = JSON.parse(String(init?.body || '{}'))
+      nodeCalls.push(`${url}:${body.method}`)
+      const payload =
+        url === 'https://node-a.example'
+          ? { jsonrpc: '2.0', id: body.id, error: { code: -32603, message: 'Internal Error' } }
+          : url === 'https://node-assert.example'
+          ? { jsonrpc: '2.0', id: body.id, error: { code: -32000, message: 'Assert Exception: missing authority' } }
+          : { jsonrpc: '2.0', id: body.id, result: { title: 'Beauty of Creativity' } }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    }
+
+    try {
+      globalThis.fetch = mockFetch as any
+
+      // 1. -32603 on node-a fails over cleanly to node-b
+      nodeCalls = []
+      const res: any = await callRPC(
+        'bridge.get_community',
+        { name: 'hive-144064' },
+        5000,
+        1,
+        ['https://node-a.example', 'https://node-b.example'],
+        new NodeHealthTracker()
+      )
+      const failoverOk = res?.title === 'Beauty of Creativity' && nodeCalls.length === 2
+
+      // 2. -32000 Assert Exception aborts immediately without hitting node-b
+      nodeCalls = []
+      let assertThrew = false
+      try {
+        await callRPC(
+          'condenser_api.get_accounts',
+          [['alice']],
+          5000,
+          1,
+          ['https://node-assert.example', 'https://node-b.example'],
+          new NodeHealthTracker()
+        )
+      } catch {
+        assertThrew = true
+      }
+      const assertAbortOk = assertThrew && nodeCalls.length === 1
+
+      // 3. broadcast_transaction never retries on -32603
+      nodeCalls = []
+      let broadcastThrew = false
+      try {
+        await callRPC(
+          'condenser_api.broadcast_transaction_synchronous',
+          [{}],
+          5000,
+          1,
+          ['https://node-a.example', 'https://node-b.example'],
+          new NodeHealthTracker()
+        )
+      } catch {
+        broadcastThrew = true
+      }
+      const broadcastAbortOk = broadcastThrew && nodeCalls.length === 1
+
+      return failoverOk && assertAbortOk && broadcastAbortOk
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  await runTest('Transaction clone isolation & PublicKey exact prefix validation', async () => {
+    const priv = PrivateKey.fromString(testPrivateKey)
+    const tx1 = new Transaction({ chainId: config.chain_id })
+    tx1.transaction = {
+      ref_block_num: 100,
+      ref_block_prefix: 200,
+      expiration: '2026-12-01T00:00:00',
+      operations: [['vote', { voter: 'alice', author: 'bob', permlink: 'p1', weight: 100 }]],
+      extensions: [],
+      signatures: []
+    }
+    const tx2 = new Transaction(tx1)
+    await tx2.addOperation('vote', { voter: 'alice', author: 'bob', permlink: 'p2', weight: 100 })
+    tx2.sign(priv)
+
+    const cloneIsolated =
+      tx1.transaction.operations.length === 1 && tx1.transaction.signatures.length === 0
+
+    // Prefix extension attack: 'STMXYZ' + base58 starts with 'STM' but has wrong prefix!
+    const extendedPrefixKey = 'STMXYZ' + testPublicKey.slice(3)
+    const prefixRejected = utils.isValidPublicKey(extendedPrefixKey, 'STM') === false
+    const msgSig = utils.signMessage('hello', priv)
+    const verifyRejected =
+      (await utils.verifyMessage('hello', msgSig, extendedPrefixKey, 'posting', {
+        addressPrefix: 'STM'
+      })) === false
+
+    return cloneIsolated && prefixRejected && verifyRejected
+  })
+
   console.log(`\nCoverage tests completed: ${passedTests}/${totalTests} passed`)
   if (passedTests !== totalTests) {
     throw new Error(`${totalTests - passedTests} coverage test(s) failed`)

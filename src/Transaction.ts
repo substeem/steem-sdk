@@ -26,6 +26,15 @@ import { chainTime } from './helpers/chainMath.js'
 
 export { chainTime }
 
+function cloneTransactionData(tx: TransactionType): TransactionType {
+  return {
+    ...tx,
+    operations: Array.isArray(tx.operations) ? tx.operations.map((op) => [...op] as Operation) : [],
+    extensions: Array.isArray(tx.extensions) ? [...tx.extensions] : [],
+    signatures: Array.isArray(tx.signatures) ? [...tx.signatures] : []
+  }
+}
+
 export interface TransactionOptions {
   transaction?: TransactionType | Transaction
   /**
@@ -63,7 +72,7 @@ export class Transaction {
   constructor(options?: TransactionOptions | TransactionType | Transaction | any) {
     if (!options) return
     if (options instanceof Transaction) {
-      this.transaction = options.transaction ? { ...options.transaction } : undefined
+      this.transaction = options.transaction ? cloneTransactionData(options.transaction) : undefined
       this.expiration = options.expiration
       this.chainId = options.chainId
       this.nodes = options.nodes ? [...options.nodes] : undefined
@@ -79,15 +88,12 @@ export class Transaction {
       ('operations' in options || 'ref_block_num' in options)
     ) {
       // Direct raw transaction passed in
-      this.transaction = { ...(options as TransactionType) }
-      if (!this.transaction.signatures) {
-        this.transaction.signatures = []
-      }
+      this.transaction = cloneTransactionData(options as TransactionType)
       this.txId = this.digest().txId
     } else if (typeof options === 'object' && 'transaction' in options && options.transaction) {
       const tx = options.transaction
       if (tx instanceof Transaction) {
-        this.transaction = tx.transaction ? { ...tx.transaction } : undefined
+        this.transaction = tx.transaction ? cloneTransactionData(tx.transaction) : undefined
         this.expiration = tx.expiration
         this.chainId = tx.chainId
         this.nodes = tx.nodes ? [...tx.nodes] : undefined
@@ -96,7 +102,8 @@ export class Transaction {
         this.nodeHealth = tx.nodeHealth
         this.addressPrefix = tx.addressPrefix
       } else {
-        this.transaction = { ...tx }
+        this.transaction = cloneTransactionData(tx)
+        this.txId = this.digest().txId
       }
       if (options.expiration) {
         this.expiration = options.expiration

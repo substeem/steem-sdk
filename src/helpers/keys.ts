@@ -67,8 +67,8 @@ export const isValidPublicKey = (key: string, addressPrefix = config.address_pre
   try {
     const publicKey = PublicKey.fromString(key)
     secp256k1.Point.fromBytes(publicKey.key)
-    // Re-encoding recomputes the checksum, so a mismatch means a corrupted key
-    return key.startsWith(addressPrefix) && publicKey.toString() === key
+    // Enforce exact prefix match + checksum roundtrip (guards against 'STMXYZ...' prefix extensions)
+    return publicKey.prefix === addressPrefix && publicKey.toString() === key
   } catch {
     return false
   }
@@ -117,8 +117,9 @@ export const verifyMessage = async (
     }
 
     if (typeof accountOrKey === 'string') {
-      if (accountOrKey.startsWith(prefix) && accountOrKey.length >= prefix.length + 50) {
-        return recoveredKeyHex === bytesToHex(PublicKey.fromString(accountOrKey).key)
+      if (accountOrKey.startsWith(prefix) && accountOrKey.length === prefix.length + 50) {
+        const pub = PublicKey.fromString(accountOrKey)
+        return pub.prefix === prefix && recoveredKeyHex === bytesToHex(pub.key)
       }
       const accounts = options?.client
         ? await options.client.database.getAccounts([accountOrKey])

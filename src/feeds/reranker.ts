@@ -23,6 +23,34 @@ function postId(post: Pick<FeedPost, 'author' | 'permlink'>): string {
   return `@${String(post.author || '').toLowerCase()}/${String(post.permlink || '')}`
 }
 
+function normalizeSeenEntry(id: string): string {
+  const trimmed = id.trim()
+  if (trimmed.startsWith('@')) {
+    const slash = trimmed.indexOf('/')
+    if (slash > 1) {
+      return `@${trimmed.slice(1, slash).toLowerCase()}/${trimmed.slice(slash + 1)}`
+    }
+  }
+  return trimmed
+}
+
+function buildSeenSet(
+  options: Pick<RerankTrendingOptions, 'excludeSeen' | 'userSignals'>,
+  sessionSummary?: SessionSignalSummary
+): Set<string> {
+  const seenSet = new Set<string>()
+  if (options.excludeSeen) {
+    sessionSummary?.seen.forEach((id) => seenSet.add(normalizeSeenEntry(id)))
+    options.userSignals?.interactedPosts.forEach((id) => seenSet.add(normalizeSeenEntry(id)))
+  }
+  return seenSet
+}
+
+function isPostSeen(post: Pick<FeedPost, 'author' | 'permlink'>, seenSet: Set<string>): boolean {
+  if (seenSet.size === 0) return false
+  return seenSet.has(postId(post)) || seenSet.has(post.permlink)
+}
+
 /**
  * Extracts normalized, deduplicated tags from either `bridge.get_ranked_posts`
  * (object `json_metadata`) or `condenser_api` (JSON string `json_metadata`).
@@ -276,17 +304,13 @@ export function rerankTrending<T extends FeedPost>(
   const authorDecay = options.authorDecay ?? DEFAULT_AUTHOR_DECAY
   const sessionSummary = resolveSessionSummary(options.session, nowMs)
 
-  const seenSet = new Set<string>()
-  if (excludeSeen) {
-    sessionSummary?.seen.forEach((id) => seenSet.add(id))
-    options.userSignals?.interactedPosts.forEach((id) => seenSet.add(id))
-  }
+  const seenSet = buildSeenSet(options, sessionSummary)
 
   const scored: RankedFeedPost<T>[] = []
   for (const post of posts) {
     if (!post || !post.author || !post.permlink) continue
     if (filterMuted && isMutedPost(post)) continue
-    if (excludeSeen && seenSet.has(postId(post))) continue
+    if (excludeSeen && isPostSeen(post, seenSet)) continue
     scored.push(scoreSinglePost(post, options, sessionSummary, nowMs))
   }
 
@@ -316,11 +340,7 @@ export function buildColdStartFeed<T extends FeedPost>(
   const authorDecay = options.authorDecay ?? DEFAULT_AUTHOR_DECAY
   const sessionSummary = resolveSessionSummary(options.session, nowMs)
 
-  const seenSet = new Set<string>()
-  if (excludeSeen) {
-    sessionSummary?.seen.forEach((id) => seenSet.add(id))
-    options.userSignals?.interactedPosts.forEach((id) => seenSet.add(id))
-  }
+  const seenSet = buildSeenSet({ excludeSeen, userSignals: options.userSignals }, sessionSummary)
 
   // Score base quality first without personalization so Page 1 remains diverse
   const baseOptions: RerankTrendingOptions = {
@@ -333,7 +353,7 @@ export function buildColdStartFeed<T extends FeedPost>(
   for (const post of posts) {
     if (!post || !post.author || !post.permlink) continue
     if (filterMuted && isMutedPost(post)) continue
-    if (excludeSeen && seenSet.has(postId(post))) continue
+    if (excludeSeen && isPostSeen(post, seenSet)) continue
     baseCandidates.push(scoreSinglePost(post, baseOptions, undefined, nowMs))
   }
   baseCandidates.sort(compareRanked)

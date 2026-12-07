@@ -84,7 +84,10 @@ export class PrivateKey {
    * @throws Error if WIF format is invalid or checksum fails
    */
   static fromString(wif: string): PrivateKey {
-    return new PrivateKey(decodePrivate(wif).subarray(1))
+    const decoded = decodePrivate(wif)
+    const keyBytes =
+      decoded.length === 34 && decoded[33] === 0x01 ? decoded.subarray(1, 33) : decoded.subarray(1)
+    return new PrivateKey(keyBytes)
   }
 
   /**

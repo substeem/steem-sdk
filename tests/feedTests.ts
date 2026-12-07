@@ -680,6 +680,19 @@ export async function feedTests(): Promise<void> {
     )
   })
 
+  await runTest('rerankTrending: excludeSeen normalizes mixed-case @Author/permlink and bare permlink', () => {
+    const session = new SessionTracker()
+    session.markSeen('@Alice/Post-A')
+    session.markSeen('post-b')
+    const posts: FeedPost[] = [
+      { author: 'alice', permlink: 'Post-A', created: '2026-11-28T16:00:00', active_votes: [{ voter: 'v1', rshares: 1e10 }] },
+      { author: 'bob', permlink: 'post-b', created: '2026-11-28T16:00:00', active_votes: [{ voter: 'v1', rshares: 1e10 }] },
+      { author: 'carol', permlink: 'post-c', created: '2026-11-28T16:00:00', active_votes: [{ voter: 'v1', rshares: 1e10 }] }
+    ]
+    const ranked = rerankTrending(posts, { session, excludeSeen: true })
+    return ranked.length === 1 && ranked[0].author === 'carol'
+  })
+
   console.log(`\nFeed engine tests: ${passedTests}/${totalTests} passed\n`)
   if (passedTests !== totalTests) {
     throw new Error(`${totalTests - passedTests} feed test(s) failed`)

@@ -289,10 +289,14 @@ export const estimateAccountValue = async (account: string | WalletAccount): Pro
   return sbd + steem * price
 }
 
-/** Converts raw reputation (e.g. `"79470587263453"`) to the familiar score (e.g. `66.2`) */
+/** Converts raw condenser reputation (e.g. `"79470587263453"`) or pre-formatted bridge scores (e.g. `77.96`) */
 export const formatReputation = (raw: number | string): number => {
   const rep = Number(raw)
-  if (!Number.isFinite(rep)) return 25
+  if (!Number.isFinite(rep) || rep === 0) return 25
+  // Bridge API returns already-formatted scores (e.g. 77.96 or 65); raw condenser_api values are large integers
+  if (Math.abs(rep) <= 150 && (!Number.isInteger(rep) || typeof raw === 'number')) {
+    return rep
+  }
   return Math.max(Math.log10(Math.abs(rep)) - 9, 0) * Math.sign(rep) * 9 + 25
 }
 

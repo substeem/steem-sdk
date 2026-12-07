@@ -18,22 +18,12 @@ export const config: SteemConfig = {
    * Array of Steem API node endpoints for load balancing and failover.
    * @default Array of multiple Steem API endpoints
    */
-  nodes: [
-    'https://api.steemit.com',
-    'https://api.steemitdev.com',
-    'https://api.steem.fans',
-    'https://api.moecki.online'
-  ],
+  nodes: ['https://api.steemit.com', 'https://api.steem.fans', 'https://api.moecki.online'],
 
   /**
    * Array of Steem API node endpoints that support REST or mirror APIs
    */
-  restNodes: [
-    'https://api.steemit.com',
-    'https://api.steemitdev.com',
-    'https://api.steem.fans',
-    'https://api.moecki.online'
-  ],
+  restNodes: ['https://api.steemit.com', 'https://api.steem.fans', 'https://api.moecki.online'],
 
   /**
    * The Steem blockchain chain ID for transaction signing and verification.

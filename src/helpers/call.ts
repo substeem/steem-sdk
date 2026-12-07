@@ -158,6 +158,20 @@ const jsonRPCBatch = async (
   )
 }
 
+const RETRYABLE_RPC_CODES = new Set([-32603, -32001])
+
+const isRetryableRPCError = (e: RPCError): boolean => {
+  if (e.method?.includes('broadcast_transaction')) return false
+  if (e.code !== undefined && RETRYABLE_RPC_CODES.has(e.code)) return true
+  const msg = e.message.toLowerCase()
+  return (
+    msg.includes('internal error') ||
+    msg.includes('upstream') ||
+    msg.includes('timeout') ||
+    msg.includes('temporarily unavailable')
+  )
+}
+
 /** Sends `request` to the current node, prioritizing healthy nodes and moving to the next node on failure */
 const withRPCFailover = async <T>(
   request: (node: string) => Promise<T>,
@@ -185,8 +199,9 @@ const withRPCFailover = async <T>(
       healthTracker.recordFailure(node, isTimeout)
       lastError = e
 
-      // RPC errors come from the chain; another node would give the same answer
-      if (e instanceof RPCError || tries >= retry) {
+      // Deterministic RPC/consensus errors & broadcasts abort immediately;
+      // node-level transient errors (-32603, -32001, upstream/timeout) fail over to the next peer.
+      if ((e instanceof RPCError && !isRetryableRPCError(e)) || tries >= retry) {
         throw e
       }
     }

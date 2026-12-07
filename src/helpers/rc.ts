@@ -1,4 +1,5 @@
 import { callRPC } from './call.js'
+import { chainTime } from './chainMath.js'
 import type { Client } from '../Client.js'
 import type { Account, DynamicGlobalProperties } from '../types.js'
 
@@ -121,7 +122,7 @@ export async function getRCMana(
   }
 
   let headBlockTime = options?.headBlockTime
-  if (!headBlockTime) {
+  if (headBlockTime === undefined) {
     try {
       const dgp = options?.client
         ? ((await options.client.call(
@@ -136,9 +137,7 @@ export async function getRCMana(
           )) as DynamicGlobalProperties)
 
       if (dgp?.time) {
-        headBlockTime = Math.floor(
-          new Date(dgp.time.endsWith('Z') ? dgp.time : dgp.time + 'Z').getTime() / 1000
-        )
+        headBlockTime = Math.floor(chainTime(dgp.time) / 1000)
       }
     } catch {
       headBlockTime = Math.floor(Date.now() / 1000)
