@@ -101,6 +101,32 @@ export const buildExportTests = async () => {
     )
   })
 
+  await runTest('Subpath /forge exports curve math and operation builders', async () => {
+    const {
+      createInitialCurveState: cjsCurve,
+      buildLaunchOp: cjsLaunch
+    } = require('../dist/forge.cjs')
+    const {
+      createInitialCurveState: esmCurve,
+      buildLaunchOp: esmLaunch
+    } = await import('../dist/forge.mjs')
+    const c1 = cjsCurve({
+      initialVirtualSteem: 10000000n,
+      initialVirtualTokens: 1000000000000000n,
+      curveTokens: 800000000000000n,
+      graduationSteem: 50000000n
+    })
+    const c2 = esmCurve({
+      initialVirtualSteem: 10000000n,
+      initialVirtualTokens: 1000000000000000n,
+      curveTokens: 800000000000000n,
+      graduationSteem: 50000000n
+    })
+    const op1 = cjsLaunch('alice', { ticker: 'olo', name: 'Olo Token' })
+    const op2 = esmLaunch('alice', { ticker: 'olo', name: 'Olo Token' })
+    return c1.realTokens === c2.realTokens && op1[0] === 'custom_json' && op2[0] === 'custom_json'
+  })
+
   await runTest('Subpath /wallet exports KeychainSigner and LocalKeySigner', async () => {
     const { KeychainSigner: CjsKc, LocalKeySigner: CjsLocal } = require('../dist/wallet.cjs')
     const { KeychainSigner: EsmKc, LocalKeySigner: EsmLocal } = await import('../dist/wallet.mjs')
@@ -129,6 +155,8 @@ export const buildExportTests = async () => {
       'errors.cjs',
       'feeds.mjs',
       'feeds.cjs',
+      'forge.mjs',
+      'forge.cjs',
       'wallet.mjs',
       'wallet.cjs'
     ]
@@ -167,7 +195,7 @@ export const buildExportTests = async () => {
   await runTest('package.json exports include dual types for all subpaths', () => {
     const pkg = JSON.parse(readFileSync(join(distDir, '../package.json'), 'utf8'))
     const exp = pkg.exports
-    const subpaths = ['.', './crypto', './math', './rpc', './errors', './feeds', './wallet']
+    const subpaths = ['.', './crypto', './math', './rpc', './errors', './feeds', './forge', './wallet']
     for (const sub of subpaths) {
       if (!exp[sub]?.import?.types || !exp[sub]?.require?.types) {
         return false

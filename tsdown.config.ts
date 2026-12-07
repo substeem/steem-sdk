@@ -8,6 +8,7 @@ export default defineConfig({
     rpc: 'src/rpc.ts',
     errors: 'src/errors.ts',
     feeds: 'src/feeds.ts',
+    forge: 'src/forge.ts',
     wallet: 'src/wallet.ts'
   },
   format: ['esm', 'cjs'],

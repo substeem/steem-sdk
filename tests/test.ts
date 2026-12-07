@@ -5,6 +5,7 @@ import { goldenVectorTests } from './goldenVectorTests.js'
 import { operationTests } from './operationTests.js'
 import { coverageTests } from './coverageTests.js'
 import { feedTests } from './feedTests.js'
+import { forgeTests } from './forgeTests.js'
 
 await base58Tests()
 await buildExportTests()
@@ -13,3 +14,4 @@ await goldenVectorTests()
 await operationTests()
 await coverageTests()
 await feedTests()
+await forgeTests()
